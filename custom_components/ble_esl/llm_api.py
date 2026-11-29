@@ -95,7 +95,9 @@ class BleEslLLMAPI(llm.API):
             api_prompt=API_PROMPT,
             llm_context=llm_context,
             tools=[ListTagsTool(), PayloadGuideTool(), WriteTagTool()],
-            custom_serializer=cv.custom_serializer,
+            # The serializer Home Assistant's own Assist API uses: it returns the
+            # "unsupported" marker of whichever schema converter the MCP Server has.
+            custom_serializer=llm.selector_serializer,
         )
 
 

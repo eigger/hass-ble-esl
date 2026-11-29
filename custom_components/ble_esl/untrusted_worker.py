@@ -73,6 +73,12 @@ def main() -> int:
                 payload_limits.validate_untrusted_payload(job["payload"], True, canvas)
             png = core.render_untrusted_job(job)
         except (RenderError, ValueError) as err:
+            # imagespec reports an element's MemoryError as a RenderError.
+            if isinstance(err.__cause__ or err.__context__, MemoryError) or "MemoryError" in str(
+                err
+            ):
+                sys.stderr.write("ERROR: the render ran out of memory\n")
+                return 3
             sys.stderr.write(f"ERROR: {err}\n")
             return 2
     except MemoryError:
