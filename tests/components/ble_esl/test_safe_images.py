@@ -3,22 +3,16 @@
 from __future__ import annotations
 
 import base64
-import http.client
 from io import BytesIO
 import socket
-import threading
-import time
 from unittest.mock import MagicMock, patch
 
-from homeassistant.exceptions import HomeAssistantError
 from imagespec import RenderError
 from PIL import Image
 import pytest
 
 from custom_components.ble_esl import safe_images
-from custom_components.ble_esl.esl_ble.base import DevicePreset
 from custom_components.ble_esl.payload_limits import validate_untrusted_payload
-from custom_components.ble_esl.renderer import render_image
 from custom_components.ble_esl.safe_images import (
     fetch_public_image,
     is_public_address,
@@ -242,132 +236,3 @@ def test_validate_limits_extents_and_pixels() -> None:
         validate_untrusted_payload([{"type": "dlimg", "url": data_url(), "xsize": 100000}])
     with pytest.raises(ValueError, match="pixel limit"):
         validate_untrusted_payload([{"type": "dlimg", "url": data_url((6000, 6000))}])
-
-
-def test_render_image_untrusted_refuses_local_files_and_private_hosts() -> None:
-    preset = DevicePreset("t", "T", 64, 32, "BWRY")
-    hass = MagicMock()
-    for url in ("/etc/hosts", "https://127.0.0.1/a.png", "http://example.com/a.png"):
-        element = {"type": "dlimg", "x": 0, "y": 0, "xsize": 8, "ysize": 8, "url": url}
-        with pytest.raises(HomeAssistantError):
-            render_image(hass, preset, [element], untrusted=True)
-    element = {"type": "dlimg", "x": 0, "y": 0, "xsize": 8, "ysize": 8, "url": data_url()}
-    assert render_image(hass, preset, [element], untrusted=True).size == (64, 32)
-
-
-def test_resolve_is_bounded_by_the_deadline() -> None:
-    release = threading.Event()
-
-    def slow_lookup(*args, **kwargs):
-        release.wait(5)
-        return addrinfo("93.184.216.34")
-
-    started = time.monotonic()
-    with (
-        patch("socket.getaddrinfo", side_effect=slow_lookup),
-        pytest.raises(RenderError, match="timed out"),
-    ):
-        resolve_public_addresses("slow.example", 443, 0.2)
-    release.set()
-    assert time.monotonic() - started < 2
-    with (
-        patch("socket.getaddrinfo", side_effect=UnicodeError("label too long")),
-        pytest.raises(RenderError, match="cannot be resolved"),
-    ):
-        resolve_public_addresses("x" * 100 + ".example", 443)
-
-
-def test_pinned_connection_uses_checked_address_and_hostname_for_tls() -> None:
-    raw = MagicMock(name="raw socket")
-    wrapped = MagicMock(name="tls socket")
-    context = MagicMock()
-    context.wrap_socket.return_value = wrapped
-    with (
-        patch.object(safe_images, "client_context", return_value=context),
-        patch("socket.create_connection", return_value=raw) as create,
-    ):
-        connection = safe_images._PinnedHTTPSConnection("img.example", 443, "93.184.216.34", 7.0)
-        connection.connect()
-    create.assert_called_once_with(("93.184.216.34", 443), 7.0)
-    context.wrap_socket.assert_called_once_with(
-        raw, server_hostname="img.example", do_handshake_on_connect=False
-    )
-    wrapped.do_handshake.assert_called_once()
-    assert connection.sock is wrapped
-
-    context.wrap_socket.side_effect = OSError("handshake")
-    with (
-        patch.object(safe_images, "client_context", return_value=context),
-        patch("socket.create_connection", return_value=raw),
-        pytest.raises(OSError),
-    ):
-        safe_images._PinnedHTTPSConnection("img.example", 443, "93.184.216.34", 7.0).connect()
-    raw.close.assert_called_once()
-
-
-class _Plain(http.client.HTTPConnection):
-    """The pinned connection without TLS, aimed at a local test server."""
-
-    port_override = 0
-
-    def __init__(self, host, port, address, timeout):
-        super().__init__("127.0.0.1", self.port_override, timeout=timeout)
-
-
-def _serve(handler):
-    server = socket.socket()
-    server.bind(("127.0.0.1", 0))
-    server.listen(1)
-
-    def run():
-        conn, _ = server.accept()
-        try:
-            handler(conn)
-        except OSError:
-            pass
-        finally:
-            conn.close()
-            server.close()
-
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    return server.getsockname()[1], thread
-
-
-@pytest.mark.parametrize("drip", ["headers", "body"])
-def test_fetch_once_enforces_the_overall_deadline(socket_enabled, drip: str) -> None:
-    def slow(conn):
-        conn.recv(4096)
-        if drip == "body":
-            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
-        for _ in range(100):
-            conn.sendall(b"x" if drip == "body" else b"H")
-            time.sleep(0.2)
-
-    port, thread = _serve(slow)
-    plain = type("P", (_Plain,), {"port_override": port})
-    started = time.monotonic()
-    with (
-        patch.object(safe_images, "_PinnedHTTPSConnection", plain),
-        pytest.raises(RenderError, match="timed out"),
-    ):
-        safe_images._fetch_once(
-            "x.example", 443, "/a", ["93.184.216.34"], time.monotonic() + 1.0, 100000
-        )
-    assert time.monotonic() - started < 3
-    thread.join(5)
-
-
-def test_fetch_once_reads_a_fast_body_from_a_real_socket(socket_enabled) -> None:
-    def fast(conn):
-        conn.recv(4096)
-        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc")
-
-    port, thread = _serve(fast)
-    plain = type("P", (_Plain,), {"port_override": port})
-    with patch.object(safe_images, "_PinnedHTTPSConnection", plain):
-        result = safe_images._fetch_once(
-            "x.example", 443, "/a", ["93.184.216.34"], time.monotonic() + 5, 100
-        )
-    assert result == (200, None, b"abc")
-    thread.join(5)

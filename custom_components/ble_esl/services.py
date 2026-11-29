@@ -74,6 +74,7 @@ from .esl_ble.base import ATTEMPT_TIMEOUT_S, RETRY_BACKOFF_S, STAGE_MAP, DeviceP
 from .esl_ble.wolink.const import ERROR_UNLOCK_FAILED
 from .renderer import encode_png, render_image
 from .types import BleEslConfigEntry
+from .untrusted_render import render_untrusted
 from .yaml11 import repair_yaml11_keys
 
 _LOGGER = logging.getLogger(__name__)
@@ -365,7 +366,8 @@ async def build_write_job_from_data(
     """Render data supplied by a service, the visual designer or the LLM API.
 
     `untrusted` renders a payload a language model wrote: no local image files,
-    only public https hosts, smaller images (see renderer.render_image).
+    only public https hosts, smaller images, drawn in a limited child process
+    (see untrusted_render).
     """
     data = entry.runtime_data
     lifecycle_generation = data.lifecycle_generation
@@ -388,9 +390,16 @@ async def build_write_job_from_data(
         if isinstance(design, dict) and design.get("background") in _COLOR_NAMES:
             service_data = {**service_data, "background": design["background"]}
 
-    if image is None:
-        # Only passed when set, so a stand-in renderer without the argument keeps working.
-        extra = {"untrusted": True} if untrusted else {}
+    if image is None and untrusted:
+        # In a child process with memory and time limits, one at a time.
+        image = await render_untrusted(
+            hass,
+            preset,
+            repair_yaml11_keys(service_data.get("payload", "")),
+            rotate=service_data.get("rotate", 0),
+            background=service_data.get("background", "white"),
+        )
+    elif image is None:
         image = await hass.async_add_executor_job(
             partial(
                 render_image,
@@ -399,7 +408,6 @@ async def build_write_job_from_data(
                 repair_yaml11_keys(service_data.get("payload", "")),
                 rotate=service_data.get("rotate", 0),
                 background=service_data.get("background", "white"),
-                **extra,
             )
         )
     image_png = await hass.async_add_executor_job(encode_png, image)

@@ -91,6 +91,29 @@ _COORDS = frozenset(
     }
 )
 _FONTS = frozenset({"size", "min_size", "font_size", "legend_size", "swatch_size"})
+# Gaps, padding and margins (the `layout` hints of a container's children too).
+_SPACING = frozenset(
+    {
+        "gap",
+        "padding",
+        "padding_x",
+        "padding_y",
+        "padding_left",
+        "padding_top",
+        "padding_right",
+        "padding_bottom",
+        "margin",
+        "margin_x",
+        "margin_y",
+        "margin_left",
+        "margin_top",
+        "margin_right",
+        "margin_bottom",
+    }
+)
+# Numbers every element may carry in `layout` (imagespec's LAYOUT_FIELDS).
+_LAYOUT_NUMBERS = frozenset({"grow", "basis"} | _SPACING)
+MAX_TEXT_WORK = 100_000
 _ANGLES = frozenset({"start_angle", "end_angle", "rotate", "rotation"})
 # Numbers that are data, not sizes.
 _DATA = frozenset(
@@ -170,6 +193,9 @@ class _Check:
         elif key in _FONTS:
             if not 0 <= value <= self.font_cap:
                 raise ValueError(f"{key}={value:g} is over the {self.font_cap} px font size limit")
+        elif key in _SPACING:
+            if abs(value) > self.side:
+                raise ValueError(f"{key}={value:g} is over the {self.side} px limit")
         elif key in _ANGLES:
             if abs(value) > 3600:
                 raise ValueError(f"{key}={value:g} is not a sensible angle")
@@ -202,6 +228,18 @@ class _Check:
         if key == "dash":
             self.dash([part for part in value.split(",") if part.strip()])
 
+    def basis(self, value: str) -> None:
+        """`layout.basis` as a number of px, or a percentage of the container."""
+        raw = value.strip()
+        percent = raw.endswith("%")
+        number = _number(raw[:-1] if percent else raw)
+        if number is None or not math.isfinite(number):
+            raise ValueError("layout basis must be a number or a percentage like '50%'")
+        if percent and not 0 <= number <= 100:
+            raise ValueError("a layout basis percentage must be from 0 to 100")
+        if not percent and abs(number) > 2 * self.side:
+            raise ValueError(f"layout basis={number:g} is over twice the canvas")
+
     def dash(self, parts: list[Any]) -> None:
         if len(parts) > MAX_DASH_ITEMS:
             raise ValueError(f"dash has more than {MAX_DASH_ITEMS} items")
@@ -222,6 +260,8 @@ class _Check:
         if self.nodes > MAX_NODES:
             raise ValueError(f"payload has more than {MAX_NODES} values")
         if isinstance(value, str):
+            if key == "basis":
+                self.basis(value)
             self.text(key, value)
             number = _number(value) if key in self.numeric else None
             if number is not None:
@@ -262,6 +302,10 @@ class _Check:
                 f"element type {kind!r} is not allowed; use one of: "
                 + ", ".join(sorted(ALLOWED_TYPES))
             )
+        if "class" in node:
+            raise ValueError(
+                "`class` is not allowed; use `layout` for a child's grow, basis and margins"
+            )
         if kind == "dlimg":
             validate_dlimg_url(node.get("url"), decode=self.decode)
         spec = get_spec(kind)
@@ -276,7 +320,7 @@ class _Check:
                 continue
             self.scan(value, str(key), depth + 1)
         if kind in CONTAINERS:
-            self.container(node)
+            self.container(node, kind)
             self.elements_of(node.get("elements", []), depth + 1)
         self.specific(kind, node, spec)
 
@@ -289,12 +333,56 @@ class _Check:
         default = _number(field.default) if field is not None else None
         return default if default is not None else 0.0
 
-    def container(self, node: dict) -> None:
+    def container(self, node: dict, kind: str) -> None:
+        """Count the area a container (and what it hugs) covers against the budget."""
+        children = [c for c in node.get("elements", []) if isinstance(c, dict)]
+
+        def num(source: dict, *names: str) -> float:
+            for name in names:
+                if (number := _number(source.get(name))) is not None and math.isfinite(number):
+                    return abs(number)
+            return 0.0
+
+        horizontal = kind == "row" or str(node.get("direction", "")).lower() in (
+            "row",
+            "horizontal",
+        )
+        flow = kind != "group"
+        sizes = []
+        for child in children:
+            layout = child.get("layout") if isinstance(child.get("layout"), dict) else {}
+            width = (
+                num(child, "width", "xsize") + num(layout, "margin_left", "margin_x", "margin") * 2
+            )
+            height = (num(child, "height", "ysize") or 1.5 * num(child, "size")) + num(
+                layout, "margin_top", "margin_y", "margin"
+            ) * 2
+            sizes.append((width, height))
+        gaps = num(node, "gap") * max(len(children) - 1, 0) if flow else 0.0
+        if flow and horizontal:
+            hug_w, hug_h = sum(w for w, _ in sizes) + gaps, max((h for _, h in sizes), default=0.0)
+        elif flow:
+            hug_w, hug_h = max((w for w, _ in sizes), default=0.0), sum(h for _, h in sizes) + gaps
+        else:
+            hug_w, hug_h = (
+                max((w for w, _ in sizes), default=0.0),
+                max((h for _, h in sizes), default=0.0),
+            )
+        hug_w += num(node, "padding_left", "padding_x", "padding") + num(
+            node, "padding_right", "padding_x", "padding"
+        )
+        hug_h += num(node, "padding_top", "padding_y", "padding") + num(
+            node, "padding_bottom", "padding_y", "padding"
+        )
         width = _number(node.get("width"))
         height = _number(node.get("height"))
-        self.container_area += (width if width is not None else self.width) * (
-            height if height is not None else self.height
-        )
+        width = hug_w if width is None else width
+        height = hug_h if height is None else height
+        if width > 4 * self.side or height > 4 * self.side:
+            raise ValueError(
+                "a container (group, stack, row, column) would be far larger than the canvas"
+            )
+        self.container_area += width * height
         if self.container_area > CONTAINER_AREA_FACTOR * self.width * self.height:
             raise ValueError("the containers (group, stack, row, column) cover too much area")
 
@@ -349,14 +437,33 @@ class _Check:
             return
         text = str(value)
         size = self.get(node, spec, "size")
-        wraps = wraps or _number(node.get("max_width")) is not None
+        spacing = self.get(node, spec, "line_spacing" if kind == "text_fit" else "spacing")
+        if abs(spacing) > 2 * size:
+            raise ValueError("line spacing is over twice the font size")
+        if kind == "text_fit":
+            # It shrinks into its box, trying each size from `size` down to `min_size`.
+            tries = max(size - self.get(node, spec, "min_size") + 1, 1)
+            if tries * len(text) > MAX_TEXT_WORK:
+                raise ValueError("text_fit would try too many sizes for this much text")
+        limit = _number(node.get("max_width" if kind == "text" else "width"))
+        wraps = wraps or limit is not None
         factor = 2 * TEXT_AREA_FACTOR if wraps else TEXT_AREA_FACTOR
         if len(text) * size * size > factor * self.width * self.height:
             raise ValueError("the text is far too large for the canvas")
-        if not wraps:
-            longest = max((len(line) for line in text.splitlines()), default=0)
-            if longest * size > 8 * self.side:
-                raise ValueError("a line of text is far wider than the canvas")
+        if kind == "text_fit":
+            return
+        lines = text.split("\n")
+        width = max(len(line) for line in lines) * size
+        count = len(lines)
+        if wraps and limit is not None and limit > 0:
+            count = sum(max(1, math.ceil(len(line) * size / limit)) for line in lines)
+            width = min(width, limit)
+        height = count * (1.5 * size + spacing)
+        if width > 4 * self.side or height > 4 * self.side:
+            raise ValueError("the text would be far larger than the canvas")
+        rotation = _number(node.get("rotation"))
+        if rotation and rotation % 90 and (width + height) ** 2 / 2 > 4 * self.width * self.height:
+            raise ValueError("the rotated text would need far more memory than the canvas")
 
 
 def validate_untrusted_payload(

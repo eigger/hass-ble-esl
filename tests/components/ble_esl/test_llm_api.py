@@ -48,6 +48,12 @@ def prevent_duplicates(hass: HomeAssistant, entry) -> None:
 PAYLOAD = [{"type": "text", "value": "hi", "x": 0, "y": 0}]
 
 
+@pytest.fixture(autouse=True)
+def no_dry_run_wait(monkeypatch):
+    """Most tests run several dry runs in a row."""
+    monkeypatch.setattr(llm_api, "MIN_DRY_RUN_INTERVAL_S", 0.0)
+
+
 def png_data_url() -> str:
     buffer = BytesIO()
     Image.new("RGB", (8, 8), "red").save(buffer, "PNG")
@@ -406,3 +412,24 @@ async def test_oversized_payload_is_refused(
     payload = [{"type": "text", "x": 0, "y": 0, "value": "a", "size": "99999"}]
     with pytest.raises(HomeAssistantError, match="limit"):
         await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=payload)
+
+
+async def test_dry_runs_are_rate_limited_per_tag(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer, monkeypatch
+) -> None:
+    monkeypatch.setattr(llm_api, "MIN_DRY_RUN_INTERVAL_S", 5.0)
+    first = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, dry_run=True
+    )
+    assert first["status"] == "preview"
+    with pytest.raises(HomeAssistantError, match=r"Retry the dry run after \d+ seconds"):
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, dry_run=True)
+    assert len(tag_writer.renders) == 1
+    # A real write is not held up by it, and does not count as a dry run.
+    sent = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+    assert sent["status"] == "written"
+    hass.data[llm_api._DRY_RUNS][wolink_entry.entry_id] -= 6
+    again = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, dry_run=True
+    )
+    assert again["status"] == "preview"

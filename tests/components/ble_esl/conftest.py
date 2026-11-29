@@ -175,10 +175,19 @@ def tag_writer() -> TagWriter:
             raise Unreachable(address)
         return BLEDevice(address, "WOLINK", {})
 
-    def fake_render(hass, preset, payload, *, rotate=0, background="white", untrusted=False):
+    def fake_render(hass, preset, payload, *, rotate=0, background="white"):
         writer.renders.append(
-            {"payload": payload, "rotate": rotate, "background": background, "untrusted": untrusted}
+            {"payload": payload, "rotate": rotate, "background": background, "untrusted": False}
         )
+        return draw(preset, payload)
+
+    async def fake_render_untrusted(hass, preset, payload, *, rotate=0, background="white"):
+        writer.renders.append(
+            {"payload": payload, "rotate": rotate, "background": background, "untrusted": True}
+        )
+        return draw(preset, payload)
+
+    def draw(preset, payload):
         img = Image.new("RGB", (preset.width, preset.height), "white")
         img.putpixel((0, 0), (len(str(payload)) % 256, 0, 0))
         return img
@@ -187,6 +196,7 @@ def tag_writer() -> TagWriter:
         patch.object(WolinkProtocol, "write_prepared", writer.write_prepared),
         patch.object(WolinkProtocol, "prepare_image", staticmethod(identity_prepare)),
         patch.object(svc, "render_image", fake_render),
+        patch.object(svc, "render_untrusted", fake_render_untrusted),
         patch.object(svc, "ble_device_or_raise", fake_ble_device),
         patch.object(attempts_mod, "sleep", AsyncMock()),  # the retry pause
     ):

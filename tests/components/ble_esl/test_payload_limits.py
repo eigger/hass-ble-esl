@@ -121,6 +121,39 @@ REFUSED = [
     [{"type": "table", "x": 0, "y": 0, "columns": [10], "rows": [["x" * 3000]]}],
     [text(value="x" * 400, size=100, max_width=300)],
     [text(value="x" * 60, size=60)],
+    # round 3
+    [text(value=("W" * 20 + "\n") * 95, size=20, spacing=592, rotation=45)],
+    [text(value=("W" * 20 + "\n") * 95, size=20, spacing=40, rotation=45)],
+    [{"type": "stack", "x": 0, "y": 0, "class": "gap-[10000000]", "elements": [text()]}],
+    [{"type": "stack", "x": 0, "y": 0, "class": "p-[10000000]", "elements": [text()]}],
+    [
+        {
+            "type": "stack",
+            "x": 0,
+            "y": 0,
+            "elements": [text(**{"class": "-my-[10000000]"})],
+        }
+    ],
+    [{"type": "stack", "x": 0, "y": 0, "elements": [text(layout={"basis": "10000000"})]}],
+    [{"type": "stack", "x": 0, "y": 0, "elements": [text(layout={"basis": "1000000%"})]}],
+    [{"type": "stack", "x": 0, "y": 0, "elements": [text(layout={"basis": "abc"})]}],
+    [{"type": "stack", "x": 0, "y": 0, "elements": [text(layout={"margin": "100000"})]}],
+    [{"type": "stack", "x": 0, "y": 0, "gap": "100000", "elements": [text(), text()]}],
+    [{"type": "stack", "x": 0, "y": 0, "padding": 100000, "elements": [text()]}],
+    [{"type": "column", "x": 0, "y": 0, "gap": 290, "elements": [text()] * 20}],
+    [{"type": "row", "x": 0, "y": 0, "elements": [dlimg(xsize=500)] * 4}],
+    [
+        {
+            "type": "text_fit",
+            "x": 0,
+            "y": 0,
+            "width": 3200,
+            "height": 1,
+            "value": "a " * 1000,
+            "size": 248,
+            "min_size": 1,
+        }
+    ],
     # nested containers: area
     [
         {
@@ -165,6 +198,22 @@ REFUSED = [
 def test_structural_limits_refuse(payload) -> None:
     with pytest.raises(ValueError):
         check(payload)
+
+
+def test_text_fit_work_is_bounded_on_a_large_canvas() -> None:
+    element = {
+        "type": "text_fit",
+        "x": 0,
+        "y": 0,
+        "width": 3200,
+        "height": 1,
+        "value": "a " * 1000,
+        "size": 248,
+        "min_size": 1,
+    }
+    with pytest.raises(ValueError, match="too many sizes"):
+        check([element], (1600, 1200))
+    check([{**element, "value": "a " * 20, "size": 60, "min_size": 8}], (1600, 1200))
 
 
 def test_limits_follow_the_canvas() -> None:
@@ -243,6 +292,18 @@ def test_ordinary_payloads_pass() -> None:
                 "max_lines": 3,
             },
             dlimg(xsize="296", ysize="128"),
+            {
+                "type": "stack",
+                "x": 0,
+                "y": 0,
+                "gap": 4,
+                "padding": 6,
+                "elements": [
+                    text(layout={"grow": 1, "basis": "50%", "margin": 4}),
+                    text(layout={"basis": 60}),
+                ],
+            },
+            text(value="Line one\nLine two", size=20, spacing=6, rotation=45),
         ]
     )
 

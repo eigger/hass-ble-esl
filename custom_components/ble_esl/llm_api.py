@@ -49,6 +49,8 @@ _LOGGER = logging.getLogger(__name__)
 API_ID = DOMAIN
 API_NAME = "BLE ESL"
 
+MIN_DRY_RUN_INTERVAL_S = 5.0
+"""Least time between two dry runs for the same tag (each renders in a child process)."""
 MIN_WRITE_INTERVAL_S = 30.0
 """Least time between two LLM writes to the same tag (an e-paper refresh is slow and wears the panel)."""
 WAIT_TIMEOUT_S = 45.0
@@ -67,6 +69,9 @@ _NOT_SENT = frozenset({"duplicate", "locked", "dropped", "preview", "error"})
 
 _WRITES: HassKey[dict[str, float]] = HassKey(f"{DOMAIN}_llm_writes")
 """entry_id -> time.monotonic() of the last LLM write to that tag."""
+
+_DRY_RUNS: HassKey[dict[str, float]] = HassKey(f"{DOMAIN}_llm_dry_runs")
+"""entry_id -> time.monotonic() of the last dry run of that tag."""
 
 API_PROMPT = (
     "BLE ESL e-paper tags: call list_tags for the tags and their size and colors, "
@@ -521,7 +526,15 @@ class WriteTagTool(llm.Tool):
         writes = hass.data.setdefault(_WRITES, {})
         previous = writes.get(entry.entry_id)
         mine: float | None = None
-        if not dry_run:
+        if dry_run:
+            dry_runs = hass.data.setdefault(_DRY_RUNS, {})
+            last_dry = dry_runs.get(entry.entry_id)
+            if last_dry is not None:
+                wait_s = last_dry + MIN_DRY_RUN_INTERVAL_S - time.monotonic()
+                if wait_s > 0:
+                    raise HomeAssistantError(f"Retry the dry run after {int(wait_s) + 1} seconds.")
+            dry_runs[entry.entry_id] = time.monotonic()
+        else:
             if previous is not None:
                 wait_s = previous + MIN_WRITE_INTERVAL_S - time.monotonic()
                 if wait_s > 0:

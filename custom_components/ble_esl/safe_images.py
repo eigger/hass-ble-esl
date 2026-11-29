@@ -22,9 +22,19 @@ import time
 from typing import Any
 import urllib.parse
 
-from homeassistant.util.ssl import client_context
 from imagespec import RenderError
 from PIL import Image
+
+
+def client_context():
+    """The TLS context for downloads: Home Assistant's when it is importable.
+
+    The render worker process is not Home Assistant and replaces this.
+    """
+    from homeassistant.util.ssl import client_context as ha_client_context
+
+    return ha_client_context()
+
 
 MAX_UNTRUSTED_IMAGE_BYTES = 5 * 1024 * 1024
 """Largest image an untrusted payload may load (downloaded or inline)."""

@@ -1,64 +1,43 @@
 import asyncio
-import base64
 import concurrent.futures
+import contextlib
 from dataclasses import replace
-from io import BytesIO
+from datetime import timedelta
 import logging
 import math
 import os
 import threading
+from typing import Any
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.history import get_significant_states
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util.dt import utcnow
 from imagespec import RenderContext, RenderError, render
-from imagespec.dispatch import render_element
-from imagespec.state import RenderState
 from PIL import Image
 
-from .payload_limits import validate_untrusted_payload
-from .safe_images import MAX_UNTRUSTED_IMAGE_BYTES, fetch_public_image
+from .render_core import (
+    DEFAULT_FONT,
+    PALETTES,
+    encode_png,  # noqa: F401 - re-exported for the services and the designer
+    make_font_resolver,
+    prepare_elements,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 # How long a render thread waits for the recorder to answer one history query.
 HISTORY_TIMEOUT_S = 60
 
-PALETTES: dict[str, list[str]] = {
-    "BW": ["black", "white"],
-    "BWR": ["black", "white", "red"],
-    "BWRY": ["black", "white", "red", "yellow"],
-}
-
-
-def encode_png(image: Image.Image) -> bytes:
-    """PNG-encode a rendered image (CPU-bound; run in an executor)."""
-    buffer = BytesIO()
-    image.save(buffer, "PNG")
-    return buffer.getvalue()
-
 
 async def _run_on_recorder(hass, func):
     return await get_instance(hass).async_add_executor_job(func)
 
 
-def _make_context(hass, *, default_font, palette, untrusted=False):
-    def font_resolver(name):
-        base_name = os.path.basename(name)
-
-        # 1. Check local ble_esl component fonts directory
-        local_font_dir = os.path.join(os.path.dirname(__file__), "fonts")
-        local_path = os.path.join(local_font_dir, base_name)
-        if os.path.exists(local_path):
-            return local_path
-
-        # 2. Check Home Assistant www/fonts
-        www_fonts_dir = hass.config.path("www/fonts")
-        www_path = os.path.join(www_fonts_dir, base_name)
-        if os.path.exists(www_path):
-            return www_path
-
-        return None
+def _make_context(hass, *, default_font, palette):
+    font_resolver = make_font_resolver(
+        [os.path.join(os.path.dirname(__file__), "fonts"), hass.config.path("www/fonts")]
+    )
 
     def history_provider(entity_ids, start, end):
         """Read history on the recorder's executor, as Home Assistant requires.
@@ -88,18 +67,6 @@ def _make_context(hass, *, default_font, palette, untrusted=False):
             future.cancel()
             raise HomeAssistantError("Timed out reading history from the recorder") from err
 
-    if untrusted:
-        # Content chosen by a language model (prompt injection): no local files,
-        # a small download cap, and only public https hosts.
-        return RenderContext(
-            font_resolver=font_resolver,
-            history_provider=history_provider,
-            default_font=default_font,
-            palette=palette,
-            allow_local_images=False,
-            max_image_bytes=MAX_UNTRUSTED_IMAGE_BYTES,
-            image_fetcher=fetch_public_image,
-        )
     return RenderContext(
         font_resolver=font_resolver,
         history_provider=history_provider,
@@ -107,6 +74,83 @@ def _make_context(hass, *, default_font, palette, untrusted=False):
         palette=palette,
         allow_local_images=True,
     )
+
+
+def _plots(payload: Any) -> list[dict[str, Any]]:
+    """Every `plot` element of a payload, containers' children included."""
+    found: list[dict[str, Any]] = []
+    if isinstance(payload, list):
+        for item in payload:
+            found.extend(_plots(item))
+    elif isinstance(payload, dict):
+        if payload.get("type") == "plot":
+            found.append(payload)
+        found.extend(_plots(payload.get("elements")))
+    return found
+
+
+MAX_HISTORY_SAMPLES = 5000
+"""Samples per entity handed to the untrusted render worker."""
+
+
+async def prefetch_history(hass, payload) -> dict[str, list[dict[str, str]]]:
+    """The recorder history the `plot` elements of a payload will ask for.
+
+    The untrusted render worker has no Home Assistant, so it is handed this
+    beforehand and serves nothing else. One query covers the longest window.
+    """
+    plots = _plots(payload)
+    entities = sorted(
+        {
+            str(series["entity"])
+            for plot in plots
+            for series in plot.get("data") or []
+            if isinstance(series, dict) and "entity" in series
+        }
+    )
+    if not entities:
+        return {}
+    seconds = 86400.0
+    for plot in plots:
+        with contextlib.suppress(TypeError, ValueError):
+            seconds = max(seconds, float(plot.get("duration", 86400)))
+    start = utcnow() - timedelta(seconds=seconds)
+
+    def query():
+        return get_significant_states(
+            hass,
+            start_time=start,
+            entity_ids=entities,
+            significant_changes_only=False,
+            minimal_response=True,
+            no_attributes=False,
+        )
+
+    try:
+        raw = await asyncio.wait_for(_run_on_recorder(hass, query), HISTORY_TIMEOUT_S)
+    except TimeoutError as err:
+        raise HomeAssistantError("Timed out reading history from the recorder") from err
+    history: dict[str, list[dict[str, str]]] = {}
+    for entity, samples in raw.items():
+        step = max(1, len(samples) // MAX_HISTORY_SAMPLES + 1)
+        rows = []
+        for sample in samples[::step]:
+            if isinstance(sample, dict):
+                state, changed = sample.get("state"), sample.get("last_changed")
+            else:
+                state, changed = sample.state, sample.last_changed
+            if changed is None:
+                continue
+            rows.append(
+                {
+                    "state": str(state),
+                    "last_changed": changed.isoformat()
+                    if hasattr(changed, "isoformat")
+                    else str(changed),
+                }
+            )
+        history[entity] = rows
+    return history
 
 
 def oriented_preset(preset, rotation):
@@ -130,45 +174,11 @@ def rotated_size(width, height, angle):
     )
 
 
-def _prepare_payload(payload, context):
-    """Lower free-angle groups to portable imagespec images in the render worker.
-
-    imagespec 1.1 accepts numeric group angles but only draws quarter turns.
-    Rasterizing just these groups keeps alpha/layer order and leaves the source
-    components and their live bindings intact in the designer document.
-    """
-    prepared = []
-    for element in payload:
-        item = dict(element)
-        if "elements" in item:
-            item["elements"] = _prepare_payload(item["elements"], context)
-        angle = float(item.get("rotate", 0) or 0)
-        if item.get("type") == "group" and angle % 90:
-            width, height = round(item["width"]), round(item["height"])
-            state = RenderState(Image.new("RGBA", (width, height)), width, height, context)
-            render_element(state, {**item, "x": 0, "y": 0, "rotate": 0})
-            tile = state.img.rotate(-angle, expand=True, resample=Image.Resampling.BICUBIC)
-            item = {
-                "type": "dlimg",
-                "x": item.get("x", 0),
-                "y": item.get("y", 0),
-                "xsize": tile.width,
-                "ysize": tile.height,
-                "url": "data:image/png;base64," + base64.b64encode(encode_png(tile)).decode(),
-                "dither": item.get("dither", False),
-            }
-        prepared.append(item)
-    return prepared
-
-
-def prepare_payload(hass, preset, payload, *, untrusted=False):
+def prepare_payload(hass, preset, payload):
     """Produce a portable payload for export; call in an executor."""
     palette = PALETTES.get(preset.colors, ["black", "white", "red", "yellow"])
-    return _prepare_payload(
-        payload,
-        _make_context(
-            hass, default_font="NotoSansKR-Regular.ttf", palette=palette, untrusted=untrusted
-        ),
+    return prepare_elements(
+        payload, _make_context(hass, default_font=DEFAULT_FONT, palette=palette)
     )
 
 
@@ -179,35 +189,21 @@ def render_image(
     *,
     rotate: int = 0,
     background: str = "white",
-    untrusted: bool = False,
 ) -> Image.Image:
-    """Render an imagespec payload for the device preset (CPU-bound; run in an executor).
-
-    `untrusted` is for payloads a language model wrote: local image files are
-    refused, remote images come only from public https hosts (see safe_images)
-    and every image is size-limited.
-    """
-    if untrusted:
-        canvas = oriented_preset(preset, int(rotate))
-        try:
-            validate_untrusted_payload(payload, True, (canvas.width, canvas.height))
-        except ValueError as err:
-            raise HomeAssistantError(str(err)) from err
+    """Render an imagespec payload for the device preset (CPU-bound; run in an executor)."""
     colors = getattr(preset, "colors", "BWRY")
     palette = PALETTES.get(colors, ["black", "white", "red", "yellow"])
 
     try:
         return render(
-            payload=prepare_payload(hass, preset, payload, untrusted=untrusted),
+            payload=prepare_payload(hass, preset, payload),
             width=preset.width,
             height=preset.height,
             rotate=int(rotate),
             rotate_mode="canvas",  # ESL panel: fixed resolution, background rotates
             background=background,
             dither=False,
-            context=_make_context(
-                hass, default_font="NotoSansKR-Regular.ttf", palette=palette, untrusted=untrusted
-            ),
+            context=_make_context(hass, default_font=DEFAULT_FONT, palette=palette),
         )
     except RenderError as err:
         raise HomeAssistantError(str(err)) from err
