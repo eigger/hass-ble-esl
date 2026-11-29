@@ -104,7 +104,7 @@ The integration registers an LLM API named **BLE ESL**, so an AI agent connected
 
 **B. Dedicated endpoint `/api/mcp/ble_esl`.** Available from Home Assistant 2026.8, the minimum this integration supports. It needs the Model Context Protocol Server integration to be added, but no selection, and Home Assistant restricts it to administrators. Register it in your client as a separate MCP server, with the tool names unprefixed.
 
-For both, use the full URL of your Home Assistant (for example `https://ha.example.com/api/mcp/ble_esl`) and sign in as an **administrator**: either an MCP client that supports the MCP authorization spec opens the Home Assistant login page (Home Assistant serves `/.well-known/oauth-authorization-server`, and in newer releases also `/.well-known/oauth-protected-resource`; with 2025.12 use the access token if your client needs the latter), or you send a long-lived access token as `Authorization: Bearer <token>`. A client hosted in the cloud needs your Home Assistant to be reachable from the internet.
+For both, use the full URL of your Home Assistant (for example `https://ha.example.com/api/mcp/ble_esl`) and sign in as an **administrator**: either an MCP client that supports the MCP authorization spec opens the Home Assistant login page (Home Assistant serves `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource`), or you send a long-lived access token as `Authorization: Bearer <token>`. A client hosted in the cloud needs your Home Assistant to be reachable from the internet.
 
 | Tool | Purpose |
 | --- | --- |
