@@ -408,9 +408,7 @@ async def test_unexpected_error_becomes_an_error_and_refunds(
         patch.object(llm_api, "async_write_guarded_entry", side_effect=boom),
         pytest.raises(HomeAssistantError, match="UnicodeError"),
     ):
-        await call(
-            hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, mode="guarded"
-        )
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, mode="guarded")
     assert wolink_entry.entry_id not in hass.data[_WRITES]
 
 
