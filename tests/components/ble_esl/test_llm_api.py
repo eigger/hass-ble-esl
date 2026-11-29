@@ -7,6 +7,7 @@ import base64
 from io import BytesIO
 import json
 from typing import Any
+from unittest.mock import patch
 
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -341,3 +342,67 @@ async def test_wait_timeout_and_background(
     )
     assert result["status"] == "in_progress"
     await settle(hass, lambda: tag_writer.write_prepared.await_count == before + 1)
+
+
+async def test_stale_refund_does_not_erase_a_newer_write(hass: HomeAssistant, wolink_entry) -> None:
+    writes = hass.data.setdefault(_WRITES, {})
+    writes[wolink_entry.entry_id] = 200.0  # a newer call's stamp
+    llm_api._refund(hass, wolink_entry, 100.0, None)  # an older call gives back
+    assert writes[wolink_entry.entry_id] == 200.0
+    llm_api._refund(hass, wolink_entry, None, 5.0)  # a dry run took nothing
+    assert writes[wolink_entry.entry_id] == 200.0
+    llm_api._refund(hass, wolink_entry, 200.0, 50.0)
+    assert writes[wolink_entry.entry_id] == 50.0
+    llm_api._refund(hass, wolink_entry, 50.0, None)
+    assert wolink_entry.entry_id not in writes
+
+
+async def test_dry_run_does_not_refund_a_real_write(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+    stamp = hass.data[_WRITES][wolink_entry.entry_id]
+    await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, dry_run=True)
+    assert hass.data[_WRITES][wolink_entry.entry_id] == stamp
+
+
+async def test_unexpected_error_becomes_an_error_and_refunds(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    def boom(*args, **kwargs):
+        raise UnicodeError("label too long")
+
+    tag_writer.write_hook = None
+    with (
+        patch.object(llm_api, "async_write_guarded_entry", side_effect=boom),
+        pytest.raises(HomeAssistantError, match="UnicodeError"),
+    ):
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+    assert wolink_entry.entry_id not in hass.data[_WRITES]
+
+
+async def test_inline_image_is_checked_off_the_event_loop(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    jobs = []
+    real = hass.async_add_executor_job
+
+    def spy(func, *args):
+        jobs.append(func)
+        return real(func, *args)
+
+    with patch.object(hass, "async_add_executor_job", spy):
+        await call(
+            hass, hass_admin_user, "write_tag", tag=ADDRESS, image=png_data_url(), dry_run=True
+        )
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, dry_run=True)
+    assert llm_api._check_image in jobs
+    assert llm_api.validate_untrusted_payload in jobs
+
+
+async def test_oversized_payload_is_refused(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    payload = [{"type": "text", "x": 0, "y": 0, "value": "a", "size": "99999"}]
+    with pytest.raises(HomeAssistantError, match="limit"):
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=payload)

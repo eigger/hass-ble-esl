@@ -52,7 +52,6 @@ MIN_WRITE_INTERVAL_S = 30.0
 """Least time between two LLM writes to the same tag (an e-paper refresh is slow and wears the panel)."""
 WAIT_TIMEOUT_S = 45.0
 """How long write_tag waits for the transfer before answering `in_progress`."""
-MAX_ELEMENTS = 200
 BACKGROUNDS = ("white", "black", "red", "yellow")
 
 # When the answer is not "the image is on the tag", what it means and what to do.
@@ -443,7 +442,8 @@ class WriteTagTool(llm.Tool):
         "elements; see get_payload_guide) or `image` (https URL or data:image/...;base64 URL, "
         "scaled to fit the canvas). Sizes and colors come from list_tags. `dry_run` only renders. "
         "`mode` guarded (default, like ble_esl.write_guarded) skips the send when the tag's Write "
-        "Lock is on or the image is unchanged; `write` (like ble_esl.write) always sends. "
+        "Lock is on or, when the tag's Prevent Duplicate Send option is on, the image is unchanged; "
+        "`write` (like ble_esl.write) always sends. "
         f"One write per tag per {int(MIN_WRITE_INTERVAL_S)} s. Statuses: written, failed, "
         "duplicate, locked, dropped, preview, in_progress (the write continues; check list_tags)."
     )
@@ -486,7 +486,7 @@ class WriteTagTool(llm.Tool):
         warnings: list[str] = []
 
         if has_image:
-            _check_image(args["image"])
+            await hass.async_add_executor_job(_check_image, args["image"])
             payload: list[dict[str, Any]] = [
                 {
                     "type": "dlimg",
@@ -502,10 +502,9 @@ class WriteTagTool(llm.Tool):
             payload = args["payload"]
             if not payload:
                 raise HomeAssistantError("payload is empty; add at least one element.")
-            if len(payload) > MAX_ELEMENTS:
-                raise HomeAssistantError(f"payload has more than {MAX_ELEMENTS} elements.")
             try:
-                validate_untrusted_payload(payload, decode=True)
+                # Decodes inline images: not on the event loop.
+                await hass.async_add_executor_job(validate_untrusted_payload, payload, True)
             except ValueError as err:
                 raise HomeAssistantError(str(err)) from err
             errors, warnings = _payload_issues(payload)
@@ -517,6 +516,7 @@ class WriteTagTool(llm.Tool):
         dry_run = args["dry_run"]
         writes = hass.data.setdefault(_WRITES, {})
         previous = writes.get(entry.entry_id)
+        mine: float | None = None
         if not dry_run:
             if previous is not None:
                 wait_s = previous + MIN_WRITE_INTERVAL_S - time.monotonic()
@@ -525,7 +525,7 @@ class WriteTagTool(llm.Tool):
                         f"Tag {data.address} was written to moments ago; "
                         f"retry after {int(wait_s) + 1} seconds."
                     )
-            writes[entry.entry_id] = time.monotonic()
+            mine = writes[entry.entry_id] = time.monotonic()
 
         write_data = {
             "payload": payload,
@@ -535,7 +535,7 @@ class WriteTagTool(llm.Tool):
         }
         mode = args["mode"]
         task = hass.async_create_background_task(
-            self._write(hass, entry, write_data, mode, previous, canvas, warnings),
+            self._write(hass, entry, write_data, mode, (mine, previous), canvas, warnings),
             name=f"ble_esl llm write {data.address}",
         )
         task.add_done_callback(_log_task_failure)
@@ -563,7 +563,7 @@ class WriteTagTool(llm.Tool):
         entry: BleEslConfigEntry,
         write_data: dict[str, Any],
         mode: str,
-        previous_write: float | None,
+        stamps: tuple[float | None, float | None],
         canvas: Any,
         warnings: list[str],
     ) -> dict[str, Any]:
@@ -579,19 +579,31 @@ class WriteTagTool(llm.Tool):
         except WriteFailed as err:
             outcome = err.outcome
         except HomeAssistantError as err:
-            _refund(hass, entry, previous_write)
+            _refund(hass, entry, *stamps)
             _LOGGER.warning("LLM write to %s was refused: %s", address, err)
             return {"status": "error", "error": str(err)}
+        except Exception as err:
+            _refund(hass, entry, *stamps)
+            _LOGGER.exception("LLM write to %s failed unexpectedly", address)
+            return {"status": "error", "error": f"{type(err).__name__}: {err}"}
         if outcome.status in _NOT_SENT:
-            _refund(hass, entry, previous_write)
+            _refund(hass, entry, *stamps)
         return _result(address, outcome, canvas, warnings)
 
 
-def _refund(hass: HomeAssistant, entry: BleEslConfigEntry, previous: float | None) -> None:
-    """Nothing reached the tag: give back the rate limit this call took."""
+def _refund(
+    hass: HomeAssistant, entry: BleEslConfigEntry, mine: float | None, previous: float | None
+) -> None:
+    """Nothing reached the tag: give back the rate limit this call took.
+
+    Only while the tag still holds this call's own timestamp; a newer write's
+    is left alone (and a dry run, which took none, gives nothing back).
+    """
     writes = hass.data.setdefault(_WRITES, {})
+    if mine is None or writes.get(entry.entry_id) != mine:
+        return
     if previous is None:
-        writes.pop(entry.entry_id, None)
+        del writes[entry.entry_id]
     else:
         writes[entry.entry_id] = previous
 
