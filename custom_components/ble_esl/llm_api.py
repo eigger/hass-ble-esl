@@ -46,6 +46,14 @@ from .types import BleEslConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
+# Home Assistant 2026.10 describes tools to MCP clients, and a tool that declares
+# nothing counts as writing. The MCP Server's read-only mode keeps only read-only tools.
+_READ_ONLY_ANNOTATIONS = (
+    llm.ToolAnnotations(read_only=True, destructive=False, idempotent=True, open_world=False)
+    if hasattr(llm, "ToolAnnotations")
+    else None
+)
+
 API_ID = DOMAIN
 API_NAME = "BLE ESL"
 
@@ -280,6 +288,9 @@ class ListTagsTool(llm.Tool):
     """List the tags with their size and colors."""
 
     name = "list_tags"
+    integration = DOMAIN
+    if _READ_ONLY_ANNOTATIONS is not None:
+        annotations = _READ_ONLY_ANNOTATIONS
     description = (
         "List the BLE ESL e-paper tags: address, label id, name, area, labels, canvas width/height "
         "in px (with rotate 90/270 the canvas you draw on swaps width and height), colors "
@@ -388,6 +399,9 @@ class PayloadGuideTool(llm.Tool):
     """How to write a payload."""
 
     name = "get_payload_guide"
+    integration = DOMAIN
+    if _READ_ONLY_ANNOTATIONS is not None:
+        annotations = _READ_ONLY_ANNOTATIONS
     description = (
         "Rules and the main elements of a write_tag payload. Pass `element` for the full "
         "options of one type."
@@ -446,6 +460,7 @@ class WriteTagTool(llm.Tool):
     """Send content to a tag."""
 
     name = "write_tag"
+    integration = DOMAIN
     description = (
         "Draw on a tag's e-paper display. Give exactly one of `payload` (a list of drawing "
         "elements; see get_payload_guide) or `image` (https URL or data:image/...;base64 URL, "

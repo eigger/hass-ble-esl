@@ -105,6 +105,19 @@ async def test_api_registered_with_serializable_tools(hass: HomeAssistant, wolin
     assert write["required"] == ["tag"]
 
 
+async def test_tools_name_their_integration(hass: HomeAssistant, wolink_entry) -> None:
+    """Untagged tools log a warning and stop working in Home Assistant 2027.10 (#380)."""
+    instance = await llm.async_get_api(hass, "ble_esl", ctx())
+    assert {tool.name: tool.integration for tool in instance.tools} == {
+        "list_tags": "ble_esl",
+        "get_payload_guide": "ble_esl",
+        "write_tag": "ble_esl",
+    }
+    if hasattr(llm, "ToolAnnotations"):
+        read_only = {tool.name for tool in instance.tools if tool.annotations.read_only}
+        assert read_only == {"list_tags", "get_payload_guide"}
+
+
 @pytest.mark.parametrize("who", ["no_context", "no_user", "read_only", "inactive_admin"])
 async def test_tools_require_an_admin(
     hass: HomeAssistant, wolink_entry, hass_read_only_user, who: str
