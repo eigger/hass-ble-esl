@@ -18,11 +18,15 @@ from homeassistant.helpers import (
     llm,
 )
 from PIL import Image
-from probatio import to_openapi
 import pytest
 import voluptuous as vol
 
 from custom_components.ble_esl import llm_api
+
+try:  # The converter the MCP Server uses: probatio from 2026, voluptuous_openapi before.
+    from probatio import to_openapi
+except ImportError:
+    from voluptuous_openapi import convert as to_openapi
 from custom_components.ble_esl.const import CONF_PREVENT_DUPLICATE_SEND
 from custom_components.ble_esl.llm_api import _GUIDE_ELEMENTS, _WRITES
 from tests.components.ble_esl.conftest import ADDRESS, device_id_of, setup_entry
@@ -94,10 +98,7 @@ async def test_api_registered_with_serializable_tools(hass: HomeAssistant, wolin
     json.dumps(schemas)
     write = schemas["write_tag"]
     assert write["properties"]["payload"]["type"] == "array"
-    assert write["properties"]["payload"]["items"] == {
-        "type": "object",
-        "additionalProperties": True,
-    }
+    assert write["properties"]["payload"]["items"]["type"] == "object"
     assert write["properties"]["image"]["type"] == "string"
     assert write["properties"]["mode"]["enum"] == ["guarded", "write"]
     assert write["properties"]["rotate"]["enum"] == [0, 90, 180, 270]
