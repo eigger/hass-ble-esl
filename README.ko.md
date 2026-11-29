@@ -8,7 +8,7 @@ Bluetooth 저전력 전자가격표시기(ESL)에 레이아웃을 전송하는 H
 <!-- hass-standards:badges:start -->
 [![Release](https://img.shields.io/github/v/release/eigger/hass-ble-esl?style=flat)](https://github.com/eigger/hass-ble-esl/releases)
 [![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5?style=flat)](#설치)
-[![Home Assistant minimum](https://img.shields.io/badge/HA-%E2%89%A5%202025.12.0-41BDF5?style=flat)](hacs.json)
+[![Home Assistant minimum](https://img.shields.io/badge/HA-%E2%89%A5%202026.8.0-41BDF5?style=flat)](hacs.json)
 [![Tests](https://img.shields.io/github/actions/workflow/status/eigger/hass-ble-esl/tests.yml?branch=main&style=flat&label=Tests)](https://github.com/eigger/hass-ble-esl/actions/workflows/tests.yml)
 [![Validate](https://img.shields.io/github/actions/workflow/status/eigger/hass-ble-esl/validate.yml?branch=main&style=flat&label=Validate)](https://github.com/eigger/hass-ble-esl/actions/workflows/validate.yml)
 [![License](https://img.shields.io/github/license/eigger/hass-ble-esl?style=flat)](LICENSE)
@@ -47,7 +47,7 @@ Home Assistant 액션 한 번으로 전자종이 태그에 일정, 날씨, 센�
 
 ## 요구사항
 
-- **Home Assistant:** 2025.12.0 이상.
+- **Home Assistant:** 2026.8.0 이상.
 - **Bluetooth:** 활성 연결을 지원하는 Bluetooth 어댑터 또는 ESPHome Bluetooth 프록시. [Bluetooth](#bluetooth)를 참고하세요.
 - **기기:** [지원 태그](#지원-태그)에 나열된 태그.
 
@@ -95,6 +95,26 @@ data:
 ```
 
 몇 초 뒤 태그가 갱신됩니다. 전송 전에 미리 보려면 `data` 아래에 `dry_run: true`를 추가하고 **Preview Content** 이미지 엔티티를 확인하세요. [페이로드 안내와 액션 예제](docs/payload.ko.md)
+
+## AI 에이전트 (MCP)
+
+이 통합은 **BLE ESL**이라는 LLM API를 등록합니다. 그래서 Home Assistant의 [Model Context Protocol Server](https://www.home-assistant.io/integrations/mcp_server/)로 연결한 AI 에이전트가 태그를 찾고 그림을 그릴 수 있습니다. 연결 방법은 두 가지이며, **A**는 이 통합이 지원하는 모든 Home Assistant 버전에서, **B**는 더 새로운 버전에서만 동작합니다.
+
+**A. 공용 엔드포인트 `/api/mcp`.** **설정 → 기기 및 서비스**에서 **Model Context Protocol Server**를 추가하고 **Assist**와 **BLE ESL**을 모두 선택합니다(다중 선택). 이 통합에는 옵션 화면이 없고 항목을 하나만 만들 수 있으므로, 이미 추가했다면 삭제한 뒤 다시 추가해야 선택을 바꿀 수 있습니다. 도구 이름에는 접두어가 붙습니다(예: `ble-esl__write_tag`). 이 엔드포인트 자체는 관리자를 요구하지 않지만, BLE ESL 도구가 관리자인지 확인하고 다른 사용자는 거부합니다.
+
+**B. 전용 엔드포인트 `/api/mcp/ble_esl`.** 이 통합이 지원하는 최소 버전인 Home Assistant 2026.8부터 사용할 수 있습니다. Model Context Protocol Server 통합이 추가되어 있어야 하지만 선택은 필요 없으며, Home Assistant가 관리자만 허용합니다. 클라이언트에 별도의 MCP 서버로 등록하세요. 도구 이름에 접두어가 붙지 않습니다.
+
+두 방법 모두 Home Assistant의 전체 URL(예: `https://ha.example.com/api/mcp/ble_esl`)을 쓰고 **관리자**로 로그인해야 합니다. MCP 인증 규격을 지원하는 클라이언트는 Home Assistant 로그인 페이지를 열고(Home Assistant가 `/.well-known/oauth-authorization-server`와 `/.well-known/oauth-protected-resource`를 제공합니다), 그렇지 않으면 장기 액세스 토큰을 `Authorization: Bearer <토큰>`으로 보냅니다. 클라우드에서 동작하는 클라이언트는 Home Assistant에 인터넷으로 접속할 수 있어야 합니다.
+
+| 도구 | 용도 |
+| --- | --- |
+| `list_tags` | 태그의 주소, 라벨 ID, 이름, 영역, 라벨, 캔버스 `width` x `height`, `colors`(BW, BWR, BWRY)와 팔레트, 배터리, Write Lock, 마지막 쓰기. `query`로 거를 수 있습니다. `rotate`가 90 또는 270이면 그리는 캔버스의 가로와 세로가 바뀝니다. |
+| `get_payload_guide` | 설치된 imagespec에서 만든 규칙과 주요 [payload](docs/payload.ko.md) 요소. `element`를 주면 해당 요소의 모든 옵션을 보여 줍니다. |
+| `write_tag` | 태그에 그립니다. `tag`는 주소, 라벨 ID, 기기 이름, 기기 ID 중 하나입니다. `payload`(imagespec 요소 목록, 권장: 태그 팔레트에 맞는 선명한 글자와 도형)와 `image`(https URL 또는 `data:image/...;base64` URL, 캔버스에 맞춰 넣음) 중 정확히 하나를 줍니다. `rotate`, `background`, `dry_run`, `wait`(기본 true: 최대 45초 기다린 뒤 쓰기가 계속되는 동안 `in_progress`로 응답)도 있습니다. |
+
+`write_tag`에는 두 가지 `mode`가 있습니다. `guarded`(기본)는 `ble_esl.write_guarded`처럼 동작해 태그의 **Write Lock**이 켜져 있거나, **Prevent Duplicate Send** 옵션이 켜져 있는데 이미지가 그대로면 보내지 않지만(`locked`, `duplicate`), 디바운스는 하지 않으므로 응답이 실제 결과입니다. `write`는 `ble_esl.write`처럼 항상 보냅니다. `dry_run`은 렌더링만 하며 태그의 **Preview Content** 이미지로 확인할 수 있습니다.
+
+보안: 내용은 읽은 글에 속았을 수도 있는 언어 모델이 만들므로, 직접 작성한 payload보다 엄격하게, 메모리(약 1 GiB)와 시간이 제한된 별도 프로세스에서 렌더링합니다(한 번에 하나씩, 20초가 지나면 종료. macOS처럼 메모리를 제한할 수 없는 플랫폼에서는 시간과 CPU 제한만 적용). 로컬 이미지 파일과 `http://`는 거부하고, `dlimg`는 `data:`와 `https://` URL만 받으며, 사설·루프백·링크 로컬 등 공인이 아닌 주소로 해석되는 호스트는 차단합니다(리디렉션마다 검사). 이미지는 5 MB와 12메가픽셀, 검토된 요소 유형만 허용하고, 크기와 좌표는 태그 캔버스를 기준으로 제한하며, 텍스트는 값당 2000자, payload는 200개 요소, `plot`은 엔티티 4개와 24시간 기록으로 제한되고, 도구는 관리자만 쓸 수 있습니다. 태그마다 LLM 쓰기는 30초에 한 번, `dry_run`은 5초에 한 번만 받습니다. 에이전트가 그린 내용은 모든 사용자가 태그의 이미지 엔티티에서 볼 수 있습니다.
 
 <a name="제한사항과-주의"></a>
 

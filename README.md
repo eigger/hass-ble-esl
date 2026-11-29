@@ -8,7 +8,7 @@ A Home Assistant custom integration that sends layouts to Bluetooth Low Energy e
 <!-- hass-standards:badges:start -->
 [![Release](https://img.shields.io/github/v/release/eigger/hass-ble-esl?style=flat)](https://github.com/eigger/hass-ble-esl/releases)
 [![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5?style=flat)](#installation)
-[![Home Assistant minimum](https://img.shields.io/badge/HA-%E2%89%A5%202025.12.0-41BDF5?style=flat)](hacs.json)
+[![Home Assistant minimum](https://img.shields.io/badge/HA-%E2%89%A5%202026.8.0-41BDF5?style=flat)](hacs.json)
 [![Tests](https://img.shields.io/github/actions/workflow/status/eigger/hass-ble-esl/tests.yml?branch=main&style=flat&label=Tests)](https://github.com/eigger/hass-ble-esl/actions/workflows/tests.yml)
 [![Validate](https://img.shields.io/github/actions/workflow/status/eigger/hass-ble-esl/validate.yml?branch=main&style=flat&label=Validate)](https://github.com/eigger/hass-ble-esl/actions/workflows/validate.yml)
 [![License](https://img.shields.io/github/license/eigger/hass-ble-esl?style=flat)](LICENSE)
@@ -47,7 +47,7 @@ Display calendars, weather, sensor readings, or photos on e-paper tags with a si
 
 ## Requirements
 
-- **Home Assistant:** 2025.12.0 or later.
+- **Home Assistant:** 2026.8.0 or later.
 - **Bluetooth:** A Bluetooth adapter or an ESPHome Bluetooth proxy that supports active connections. See [Bluetooth](#bluetooth).
 - **Device:** A supported tag from [Supported tags](#supported-tags).
 
@@ -95,6 +95,26 @@ data:
 ```
 
 The tag refreshes in a few seconds. To preview the layout without sending it, add `dry_run: true` under `data` and open the **Preview Content** image entity. [Payload guide and action examples](docs/payload.md)
+
+## AI agents (MCP)
+
+The integration registers an LLM API named **BLE ESL**, so an AI agent connected through Home Assistant's [Model Context Protocol Server](https://www.home-assistant.io/integrations/mcp_server/) can find your tags and draw on them. Connect it in one of two ways; **A** works on every Home Assistant release this integration supports, **B** needs a newer one.
+
+**A. Shared endpoint `/api/mcp`.** In **Settings → Devices & services**, add **Model Context Protocol Server** and select both **Assist** and **BLE ESL** (the selection is multiple choice). The integration has no options flow and allows a single entry, so if it is already added, delete it and add it again to change the selection. The tools then carry a prefix (for example `ble-esl__write_tag`). This endpoint does not itself require an administrator; the BLE ESL tools check it and refuse everyone else.
+
+**B. Dedicated endpoint `/api/mcp/ble_esl`.** Available from Home Assistant 2026.8, the minimum this integration supports. It needs the Model Context Protocol Server integration to be added, but no selection, and Home Assistant restricts it to administrators. Register it in your client as a separate MCP server, with the tool names unprefixed.
+
+For both, use the full URL of your Home Assistant (for example `https://ha.example.com/api/mcp/ble_esl`) and sign in as an **administrator**: either an MCP client that supports the MCP authorization spec opens the Home Assistant login page (Home Assistant serves `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource`), or you send a long-lived access token as `Authorization: Bearer <token>`. A client hosted in the cloud needs your Home Assistant to be reachable from the internet.
+
+| Tool | Purpose |
+| --- | --- |
+| `list_tags` | Tags with address, label id, name, area, labels, canvas `width` x `height`, `colors` (BW, BWR, BWRY) and palette, battery, Write Lock and the last write. Optional `query` filter. With `rotate` 90 or 270 the canvas you draw on swaps width and height. |
+| `get_payload_guide` | Rules and the main [payload](docs/payload.md) elements, built from the installed imagespec; `element` gives all options of one type. |
+| `write_tag` | Draws on a tag. `tag` is an address, label id, device name or device id. Give exactly one of `payload` (a list of imagespec elements, preferred: sharp text and shapes in the tag's palette) or `image` (an https URL or `data:image/...;base64` URL, fitted to the canvas). Also `rotate`, `background`, `dry_run` and `wait` (default true: waits up to 45 s, then answers `in_progress` while the write continues). |
+
+`write_tag` has two `mode`s. `guarded` (default) behaves like `ble_esl.write_guarded`: it is skipped when the tag's **Write Lock** is on, or when the tag's **Prevent Duplicate Send** option is on and the image is unchanged (status `locked`, `duplicate`), but never debounced, so the answer is the real result. `write` behaves like `ble_esl.write` and always sends. Use `dry_run` to render only and look at the tag's **Preview Content** image.
+
+Security: the content comes from a language model that may have been misled by text it read, so it is rendered more strictly than a payload you write, in a separate process with limited memory (about 1 GiB) and time (one render at a time, killed after 20 seconds; on platforms that cannot cap memory, such as macOS, only the time and CPU limits apply). Local image files and `http://` are refused, `dlimg` accepts only `data:` and `https://` URLs, hosts that resolve to private, loopback, link-local or other non-public addresses are blocked (every redirect is checked), images are limited to 5 MB and 12 megapixels, only reviewed element types are accepted, sizes and coordinates are bounded relative to the tag's canvas, text to 2000 characters per value, payloads to 200 elements, and a `plot` to 4 entities and 24 hours of history, and the tools work only for administrators. Each tag accepts one LLM write per 30 seconds and one `dry_run` per 5 seconds. Everything an agent draws is visible in the tag's image entities to all users.
 
 <a name="limits-and-warnings"></a>
 

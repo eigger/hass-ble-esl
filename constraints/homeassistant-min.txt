@@ -1,2 +1,2 @@
-# aiodns 3.5.0 (pinned by HA 2025.12) is incompatible with pycares 5.
-pycares<5
+# Extra pins for the minimum Home Assistant environment (minimum-ha job).
+# None are needed for 2026.8.0; keep the file so the job's constraints input stays valid.
