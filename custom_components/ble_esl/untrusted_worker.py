@@ -2,12 +2,12 @@
 
 An LLM-written payload can still ask for more memory or time than anyone
 predicted, so it is drawn here, in a child process that caps its own address
-space and CPU time before anything heavy is imported. The parent also enforces
+memory and CPU time before anything heavy is imported. The parent also enforces
 a wall-clock timeout and kills this process when it is over.
 
 Protocol: a JSON job on stdin; PNG bytes on stdout and exit 0, or exit 2 with
 `ERROR: <reason>` on stderr for a refusal, exit 3 when memory ran out.
-RLIMIT_AS is not enforced on every platform (macOS ignores it); the parent's
+The memory cap is not enforced on every platform (macOS ignores RLIMIT_AS); the parent's
 timeout and RLIMIT_CPU still apply there.
 """
 
@@ -16,7 +16,8 @@ import os
 import sys
 import types
 
-ADDRESS_SPACE_BYTES = 768 * 1024 * 1024
+DATA_BYTES = 1024 * 1024 * 1024
+ADDRESS_SPACE_BYTES = 1536 * 1024 * 1024
 CPU_SECONDS = 15
 
 
@@ -25,10 +26,15 @@ def _limit_resources() -> None:
         import resource
     except ImportError:  # not a POSIX platform: the parent's timeout is all there is
         return
-    for name, soft, hard in (
-        ("RLIMIT_AS", ADDRESS_SPACE_BYTES, ADDRESS_SPACE_BYTES),
-        ("RLIMIT_CPU", CPU_SECONDS, CPU_SECONDS + 1),
-    ):
+    # On Linux the data segment (heap and private mappings) is the number that tracks real
+    # memory; the address space also counts shared libraries and thread stacks. Elsewhere a
+    # best-effort address-space cap (macOS ignores it).
+    memory = (
+        ("RLIMIT_DATA", DATA_BYTES, DATA_BYTES)
+        if sys.platform.startswith("linux")
+        else ("RLIMIT_AS", ADDRESS_SPACE_BYTES, ADDRESS_SPACE_BYTES)
+    )
+    for name, soft, hard in (memory, ("RLIMIT_CPU", CPU_SECONDS, CPU_SECONDS + 1)):
         with contextlib.suppress(AttributeError, ValueError, OSError):  # not supported here
             resource.setrlimit(getattr(resource, name), (soft, hard))
 

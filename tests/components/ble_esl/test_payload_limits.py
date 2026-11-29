@@ -113,6 +113,14 @@ REFUSED = [
     [{"type": "barcode", "x": 0, "y": 0, "data": "1234", "module_width": 50}],
     [{"type": "plot", "data": [{"entity": "sensor.a"}], "duration": 10**9}],
     [{"type": "plot", "data": [{"entity": f"sensor.e{i}"} for i in range(9)]}],
+    [{"type": "plot", "data": [{"entity": f"sensor.e{i}"} for i in range(5)]}],
+    [{"type": "plot", "data": [{"entity": "sensor.a"}], "duration": 86401}],
+    [
+        {"type": "plot", "data": [{"entity": "sensor.a"}], "duration": "7d"}
+        | {"duration": 7 * 86400}
+    ],
+    [dlimg(xsize=297, ysize=128)],
+    [dlimg(xsize=100, ysize="297")],
     [text()] * 201,
     [{"type": "group", "elements": [text()] * 201}],
     [{"type": "table", "x": 0, "y": 0, "columns": [10], "rows": [["x"] * 50] * 200}],
@@ -246,6 +254,12 @@ def test_ordinary_payloads_pass() -> None:
                 "yaxis": {"grid": 5, "tick_every": 1},
             },
             {"type": "plot", "data": [{"entity": "sensor.a"}], "duration": "3600"},
+            {
+                "type": "plot",
+                "data": [{"entity": f"sensor.{c}"} for c in "abcd"],
+                "duration": 86400,
+            },
+            dlimg(xsize=296, ysize=296),
             {"type": "gauge", "x": 50, "y": 50, "radius": 30, "progress": 250000, "max_value": 1e6},
             text(value=1234567, size="22"),
             {

@@ -1,6 +1,5 @@
 import asyncio
 import concurrent.futures
-import contextlib
 from dataclasses import replace
 from datetime import timedelta
 import logging
@@ -97,7 +96,8 @@ async def prefetch_history(hass, payload) -> dict[str, list[dict[str, str]]]:
     """The recorder history the `plot` elements of a payload will ask for.
 
     The untrusted render worker has no Home Assistant, so it is handed this
-    beforehand and serves nothing else. One query covers the longest window.
+    beforehand and serves nothing else. One entity is read at a time, over
+    the longest window of the plots (at most a day).
     """
     plots = _plots(payload)
     entities = sorted(
@@ -110,46 +110,53 @@ async def prefetch_history(hass, payload) -> dict[str, list[dict[str, str]]]:
     )
     if not entities:
         return {}
-    seconds = 86400.0
+    seconds = 0.0
     for plot in plots:
-        with contextlib.suppress(TypeError, ValueError):
+        try:
             seconds = max(seconds, float(plot.get("duration", 86400)))
+        except (TypeError, ValueError):
+            seconds = max(seconds, 86400.0)
+    seconds = min(seconds, 86400.0)  # the most an untrusted plot may ask for
     start = utcnow() - timedelta(seconds=seconds)
 
-    def query():
-        return get_significant_states(
-            hass,
-            start_time=start,
-            entity_ids=entities,
-            significant_changes_only=False,
-            minimal_response=True,
-            no_attributes=False,
-        )
-
-    try:
-        raw = await asyncio.wait_for(_run_on_recorder(hass, query), HISTORY_TIMEOUT_S)
-    except TimeoutError as err:
-        raise HomeAssistantError("Timed out reading history from the recorder") from err
     history: dict[str, list[dict[str, str]]] = {}
-    for entity, samples in raw.items():
-        step = max(1, len(samples) // MAX_HISTORY_SAMPLES + 1)
-        rows = []
-        for sample in samples[::step]:
-            if isinstance(sample, dict):
-                state, changed = sample.get("state"), sample.get("last_changed")
-            else:
-                state, changed = sample.state, sample.last_changed
-            if changed is None:
-                continue
-            rows.append(
-                {
-                    "state": str(state),
-                    "last_changed": changed.isoformat()
-                    if hasattr(changed, "isoformat")
-                    else str(changed),
-                }
+    for entity in entities:
+        # One entity at a time, thinned before the next is read: the most that is ever
+        # in memory is one entity's window, not every sensor's full-resolution history.
+        def query(entity: str = entity):
+            return get_significant_states(
+                hass,
+                start_time=start,
+                entity_ids=[entity],
+                significant_changes_only=False,
+                minimal_response=True,
+                no_attributes=False,
             )
-        history[entity] = rows
+
+        try:
+            raw = await asyncio.wait_for(_run_on_recorder(hass, query), HISTORY_TIMEOUT_S)
+        except TimeoutError as err:
+            raise HomeAssistantError("Timed out reading history from the recorder") from err
+        for name, samples in raw.items():
+            step = max(1, len(samples) // MAX_HISTORY_SAMPLES + 1)
+            rows = []
+            for sample in samples[::step]:
+                if isinstance(sample, dict):
+                    state, changed = sample.get("state"), sample.get("last_changed")
+                else:
+                    state, changed = sample.state, sample.last_changed
+                if changed is None:
+                    continue
+                rows.append(
+                    {
+                        "state": str(state),
+                        "last_changed": changed.isoformat()
+                        if hasattr(changed, "isoformat")
+                        else str(changed),
+                    }
+                )
+            history[name] = rows
+        del raw
     return history
 
 

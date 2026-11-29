@@ -186,7 +186,7 @@ async def test_history_is_prefetched_for_plots(hass: HomeAssistant) -> None:
 
     def fake_states(hass, **kwargs):
         asked.update(kwargs)
-        return {"sensor.a": samples}
+        return {kwargs["entity_ids"][0]: samples}
 
     async def on_recorder(hass, func):
         return func()
@@ -220,3 +220,75 @@ async def test_plot_without_prefetched_history_is_an_error(hass: HomeAssistant) 
     plot = {"type": "plot", "data": [{"entity": "sensor.secret"}], "x_end": 127, "y_end": 63}
     with pytest.raises(HomeAssistantError, match="no recorded data"):
         await run_worker(job([plot]))
+
+
+async def test_history_is_read_one_entity_at_a_time_and_thinned(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    now = dt_util.utcnow()
+    held = []  # results still referenced when the next query starts
+
+    def fake_states(hass, **kwargs):
+        (entity,) = kwargs["entity_ids"]  # never more than one
+        held.append(len(held))
+        return {
+            entity: [
+                {"state": str(i), "last_changed": (now - timedelta(seconds=1000 - i)).isoformat()}
+                for i in range(1000)
+            ]
+        }
+
+    async def on_recorder(hass, func):
+        return func()
+
+    monkeypatch.setattr(renderer, "MAX_HISTORY_SAMPLES", 100)
+    plot = {"type": "plot", "data": [{"entity": f"sensor.e{i}"} for i in range(4)]}
+    with (
+        patch.object(renderer, "get_significant_states", fake_states),
+        patch.object(renderer, "_run_on_recorder", on_recorder),
+    ):
+        history = await renderer.prefetch_history(hass, [plot])
+    assert len(held) == 4
+    assert sorted(history) == [f"sensor.e{i}" for i in range(4)]
+    assert all(len(rows) <= 100 for rows in history.values())
+    assert all(rows[0]["state"] == "0" for rows in history.values())
+
+
+@linux_only
+async def test_the_largest_allowed_payload_renders_within_the_limits(
+    hass: HomeAssistant,
+) -> None:
+    import base64
+    import io
+
+    from custom_components.ble_esl.safe_images import MAX_UNTRUSTED_IMAGE_PIXELS
+
+    side = int(MAX_UNTRUSTED_IMAGE_PIXELS**0.5) - 1
+    source = Image.new("RGB", (side, side), "red")
+    buffer = io.BytesIO()
+    source.save(buffer, "PNG")
+    assert buffer.tell() < 5 * 1024 * 1024
+    url = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+    element = {
+        "type": "dlimg",
+        "x": 0,
+        "y": 0,
+        "xsize": 1600,
+        "ysize": 1200,
+        "url": url,
+        "mode": "fit",
+    }
+    big = DevicePreset("big", "Big", 1600, 1200, "BWRY")
+    image = await render_untrusted(hass, big, [element])
+    assert image.size == (1600, 1200)
+    # A free-angle group is lowered to an image of its own in the worker, the heaviest path.
+    group = {
+        "type": "group",
+        "x": 0,
+        "y": 0,
+        "width": 1600,
+        "height": 1200,
+        "rotate": 45,
+        "elements": [element],
+    }
+    assert (await render_untrusted(hass, big, [group])).size == (1600, 1200)

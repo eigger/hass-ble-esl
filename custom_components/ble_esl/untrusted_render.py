@@ -41,6 +41,10 @@ def _environment() -> dict[str, str]:
     """A small environment: the paths the child imports from, nothing secret."""
     env = {key: os.environ[key] for key in _PASS_ENV if key in os.environ}
     # Dependencies may live in HA's virtual environment or /config/deps.
+    # Fewer threads and allocator arenas mean less address space for the memory limit to count.
+    env.update(
+        OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", MALLOC_ARENA_MAX="2"
+    )
     env["PYTHONPATH"] = os.pathsep.join(path for path in sys.path if path)
     return env
 

@@ -38,7 +38,7 @@ def client_context():
 
 MAX_UNTRUSTED_IMAGE_BYTES = 5 * 1024 * 1024
 """Largest image an untrusted payload may load (downloaded or inline)."""
-MAX_UNTRUSTED_IMAGE_PIXELS = 25_000_000
+MAX_UNTRUSTED_IMAGE_PIXELS = 12_000_000
 """Largest decoded size (width x height) an untrusted payload may load."""
 FETCH_TIMEOUT_S = 15.0
 """Deadline for one download, redirects included."""

@@ -64,8 +64,8 @@ MAX_DEPTH = 8
 MAX_STRING = 2000
 MAX_TEXT_TOTAL = 20000
 MAX_FONT = 2048
-MAX_PLOT_SECONDS = 7 * 86400
-MAX_PLOT_ENTITIES = 8
+MAX_PLOT_SECONDS = 86400
+MAX_PLOT_ENTITIES = 4
 MAX_DPI = 600
 MAX_STARS = 50
 MAX_PATTERN_CELLS = 10000
@@ -196,6 +196,9 @@ class _Check:
         elif key in _SPACING:
             if abs(value) > self.side:
                 raise ValueError(f"{key}={value:g} is over the {self.side} px limit")
+        elif key in ("xsize", "ysize"):
+            if abs(value) > self.side:
+                raise ValueError(f"{key}={value:g} is over the {self.side} px canvas size")
         elif key in _ANGLES:
             if abs(value) > 3600:
                 raise ValueError(f"{key}={value:g} is not a sensible angle")
