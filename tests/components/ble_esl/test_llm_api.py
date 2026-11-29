@@ -165,7 +165,7 @@ async def test_payload_guide(hass: HomeAssistant, wolink_entry, hass_admin_user)
     assert any(line.startswith("text: x*") for line in guide["elements"])
     full = await call(hass, hass_admin_user, "get_payload_guide", element="dlimg")
     assert {f["name"] for f in full["fields"]} >= {"url", "xsize", "mode", "visible"}
-    with pytest.raises(HomeAssistantError, match="Unknown element"):
+    with pytest.raises(HomeAssistantError, match="disallowed element"):
         await call(hass, hass_admin_user, "get_payload_guide", element="nope")
 
 

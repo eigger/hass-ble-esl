@@ -33,8 +33,9 @@ import voluptuous as vol
 
 from .const import CONF_MODEL, DEFAULT_MODEL, DOMAIN
 from .device import resolve_preset
+from .payload_limits import ALLOWED_TYPES, validate_untrusted_payload
 from .renderer import PALETTES, oriented_preset
-from .safe_images import validate_dlimg_url, validate_untrusted_payload
+from .safe_images import validate_dlimg_url
 from .services import (
     WriteFailed,
     WriteOutcome,
@@ -356,9 +357,10 @@ def _guide_lines() -> list[str]:
 def _element_reference(name: str) -> dict[str, Any]:
     """The full field list of one element type."""
     spec = get_spec(name)
-    if spec is None:
+    if spec is None or name not in ALLOWED_TYPES:
         raise HomeAssistantError(
-            f"Unknown element type {name!r}. Known: " + ", ".join(sorted(known_types()))
+            f"Unknown or disallowed element type {name!r}. Allowed: "
+            + ", ".join(sorted(ALLOWED_TYPES & set(known_types())))
         )
     fields = []
     for field in (*spec.fields, *(f for f in COMMON_FIELDS if f.name in ("visible", "dither"))):
@@ -398,7 +400,7 @@ class PayloadGuideTool(llm.Tool):
             "rules": list(_GUIDE_RULES),
             "elements": _guide_lines(),
             "legend": "* required; =value is the default or the allowed values",
-            "all_types": sorted(known_types()),
+            "all_types": sorted(ALLOWED_TYPES & set(known_types())),
             "example": [
                 {
                     "type": "rectangle",
@@ -504,7 +506,9 @@ class WriteTagTool(llm.Tool):
                 raise HomeAssistantError("payload is empty; add at least one element.")
             try:
                 # Decodes inline images: not on the event loop.
-                await hass.async_add_executor_job(validate_untrusted_payload, payload, True)
+                await hass.async_add_executor_job(
+                    validate_untrusted_payload, payload, True, (canvas.width, canvas.height)
+                )
             except ValueError as err:
                 raise HomeAssistantError(str(err)) from err
             errors, warnings = _payload_issues(payload)

@@ -16,7 +16,8 @@ from imagespec.dispatch import render_element
 from imagespec.state import RenderState
 from PIL import Image
 
-from .safe_images import MAX_UNTRUSTED_IMAGE_BYTES, fetch_public_image, validate_untrusted_payload
+from .payload_limits import validate_untrusted_payload
+from .safe_images import MAX_UNTRUSTED_IMAGE_BYTES, fetch_public_image
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -187,8 +188,9 @@ def render_image(
     and every image is size-limited.
     """
     if untrusted:
+        canvas = oriented_preset(preset, int(rotate))
         try:
-            validate_untrusted_payload(payload)
+            validate_untrusted_payload(payload, True, (canvas.width, canvas.height))
         except ValueError as err:
             raise HomeAssistantError(str(err)) from err
     colors = getattr(preset, "colors", "BWRY")

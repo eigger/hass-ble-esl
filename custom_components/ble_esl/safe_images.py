@@ -16,7 +16,6 @@ import contextlib
 import http.client
 import io
 import ipaddress
-import math
 import socket
 import threading
 import time
@@ -25,9 +24,6 @@ import urllib.parse
 
 from homeassistant.util.ssl import client_context
 from imagespec import RenderError
-from imagespec.registry import get_spec
-from imagespec.spec import UNSET
-from imagespec.utils import to_number
 from PIL import Image
 
 MAX_UNTRUSTED_IMAGE_BYTES = 5 * 1024 * 1024
@@ -80,13 +76,24 @@ def is_public_address(address: str | ipaddress.IPv4Address | ipaddress.IPv6Addre
     )
 
 
-def resolve_public_addresses(host: str, port: int) -> list[str]:
-    """The addresses of `host`, all of which must be public (blocking DNS)."""
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError as err:
-        raise RenderError(f"image host {host!r} cannot be resolved: {err}") from err
-    addresses = list(dict.fromkeys(info[4][0] for info in infos))
+def resolve_public_addresses(host: str, port: int, timeout: float = FETCH_TIMEOUT_S) -> list[str]:
+    """The addresses of `host`, all of which must be public (blocking DNS, bounded by `timeout`)."""
+    result: list[Any] = []
+
+    def lookup() -> None:
+        try:
+            result.append(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        except (OSError, UnicodeError, ValueError) as err:
+            result.append(err)
+
+    thread = threading.Thread(target=lookup, daemon=True, name="ble_esl image DNS")
+    thread.start()
+    thread.join(max(timeout, 0))
+    if not result:
+        raise RenderError(f"image host {host!r} did not resolve in time (timed out)")
+    if isinstance(result[0], Exception):
+        raise RenderError(f"image host {host!r} cannot be resolved: {result[0]}") from result[0]
+    addresses = list(dict.fromkeys(info[4][0] for info in result[0]))
     if not addresses:
         raise RenderError(f"image host {host!r} has no address")
     for address in addresses:
@@ -124,13 +131,17 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
     def connect(self) -> None:
         sock = socket.create_connection((self._address, self.port), self.timeout)
-        # Visible to the deadline watchdog during the TLS handshake too.
-        self.sock = sock
         try:
-            self.sock = self._tls.wrap_socket(sock, server_hostname=self.host)
+            # Handshake after the TLS socket is attached to the connection, so the
+            # deadline watchdog (which shuts `self.sock` down) can end a slow one.
+            wrapped = self._tls.wrap_socket(
+                sock, server_hostname=self.host, do_handshake_on_connect=False
+            )
         except BaseException:
             sock.close()
             raise
+        self.sock = wrapped
+        wrapped.do_handshake()
 
 
 def _read_body(response: Any, deadline: float, max_bytes: int) -> bytes:
@@ -206,7 +217,12 @@ def fetch_public_image(url: str) -> bytes:
     deadline = time.monotonic() + FETCH_TIMEOUT_S
     for _hop in range(MAX_REDIRECTS + 1):
         host, port, target = _split(url)
-        addresses = resolve_public_addresses(host, port)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RenderError("image download timed out")
+        addresses = resolve_public_addresses(host, port, remaining)
+        if time.monotonic() >= deadline:
+            raise RenderError("image download timed out")
         status, location, body = _fetch_once(
             host, port, target, addresses, deadline, MAX_UNTRUSTED_IMAGE_BYTES
         )
@@ -279,163 +295,3 @@ def validate_dlimg_url(url: Any, *, decode: bool = True) -> None:
     raise ValueError(
         "dlimg: url must be an https:// URL or a data: URL (local files and http are not allowed)"
     )
-
-
-MAX_UNTRUSTED_EXTENT = 4096
-"""Largest size or distance a payload element may ask for (px); a canvas is under 2000."""
-MAX_ELEMENTS = 200
-"""Elements in a payload, containers' children included."""
-MAX_NODES = 5000
-"""Values of every kind in a payload (a table's cells, a chart's points)."""
-MAX_DEPTH = 8
-MAX_PLOT_SECONDS = 7 * 86400
-"""Longest history window a `plot` may read."""
-MAX_PLOT_ENTITIES = 8
-"""Most entities all `plot` elements of a payload may read."""
-MAX_DPI = 600
-# Numbers that are data, not sizes: they may be large.
-_DATA_KEYS = frozenset(
-    {"min", "max", "low", "high", "progress", "level", "rating", "min_value", "max_value"}
-)
-# Whose values are free text or lists, never a size.
-_FREE_KEYS = frozenset({"value", "data", "values", "url", "entity"})
-
-
-def _number(value: Any) -> float | None:
-    """A value as imagespec reads it (numeric strings count), or None if it is not a number."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, str):
-        try:
-            value = to_number(value)
-        except ValueError:
-            return None
-    if isinstance(value, int | float):
-        return float(value)
-    return None
-
-
-def _check_number(key: str, value: float) -> None:
-    if not math.isfinite(value):
-        raise ValueError(f"{key} must be a finite number")
-    if key in _DATA_KEYS:
-        return
-    if key == "duration":
-        if abs(value) > MAX_PLOT_SECONDS:
-            raise ValueError(f"duration={value:g} is over the {MAX_PLOT_SECONDS} second limit")
-    elif key == "dpi":
-        if not 0 < value <= MAX_DPI:
-            raise ValueError(f"dpi must be between 1 and {MAX_DPI}")
-    elif abs(value) > MAX_UNTRUSTED_EXTENT:
-        raise ValueError(f"{key}={value:g} is over the {MAX_UNTRUSTED_EXTENT} limit")
-
-
-def _field_numbers(element: dict, fields: Any) -> None:
-    """Bound every number a spec declares (strings included), nested objects too."""
-    for field in fields:
-        if field.name not in element:
-            continue
-        value = element[field.name]
-        if field.kind in ("number", "integer"):
-            if (number := _number(value)) is not None:
-                _check_number(field.name, number)
-        elif field.kind == "object" and isinstance(value, dict):
-            _field_numbers(value, field.fields)
-        elif field.kind == "array" and field.items == "object" and isinstance(value, list):
-            for item in value:
-                if isinstance(item, dict):
-                    _field_numbers(item, field.fields)
-
-
-def _get(element: dict, spec: Any, name: str) -> float:
-    """A number of an element, or the spec's default."""
-    number = _number(element.get(name))
-    if number is not None:
-        return number
-    field = spec.field(name)
-    default = _number(field.default) if field is not None and field.default is not UNSET else None
-    return default if default is not None else 0.0
-
-
-def _check_surface(element: dict, spec: Any) -> None:
-    """Codes draw a surface whose size follows their options and data."""
-    kind = spec.name
-    if kind == "qrcode":
-        side = (177 + 2 * max(_get(element, spec, "border"), 0)) * _get(element, spec, "boxsize")
-        if side > MAX_UNTRUSTED_EXTENT:
-            raise ValueError("qrcode boxsize and border make it over 4096 px")
-    elif kind == "datamatrix":
-        if 150 * _get(element, spec, "boxsize") > MAX_UNTRUSTED_EXTENT:
-            raise ValueError("datamatrix boxsize makes it over 4096 px")
-    elif kind == "barcode":
-        dpi = _get(element, spec, "dpi") or 300
-        modules = 11 * len(str(element.get("data", ""))) + 35
-        width_mm = modules * _get(element, spec, "module_width") + 2 * _get(
-            element, spec, "quiet_zone"
-        )
-        height_mm = (
-            _get(element, spec, "module_height")
-            + _get(element, spec, "text_distance")
-            + _get(element, spec, "font_size")
-        )
-        if max(width_mm, height_mm) * dpi / 25.4 > MAX_UNTRUSTED_EXTENT:
-            raise ValueError("barcode options make it over 4096 px")
-
-
-class _Budget:
-    """What a payload has used so far."""
-
-    def __init__(self) -> None:
-        self.elements = 0
-        self.nodes = 0
-        self.plot_entities: set[str] = set()
-
-
-def _walk(node: Any, budget: _Budget, depth: int, decode: bool) -> None:
-    if depth > MAX_DEPTH:
-        raise ValueError("payload is nested too deeply")
-    budget.nodes += 1
-    if budget.nodes > MAX_NODES:
-        raise ValueError(f"payload has more than {MAX_NODES} values")
-    if isinstance(node, list):
-        for item in node:
-            _walk(item, budget, depth + 1, decode)
-        return
-    if not isinstance(node, dict):
-        return
-    spec = None
-    if "type" in node:
-        budget.elements += 1
-        if budget.elements > MAX_ELEMENTS:
-            raise ValueError(f"payload has more than {MAX_ELEMENTS} elements")
-        kind = str(node["type"]).lower()
-        spec = get_spec(kind)
-        if kind == "dlimg":
-            validate_dlimg_url(node.get("url"), decode=decode)
-        if kind == "plot" and isinstance(node.get("data"), list):
-            for series in node["data"]:
-                if isinstance(series, dict):
-                    budget.plot_entities.add(str(series.get("entity", "")))
-            if len(budget.plot_entities) > MAX_PLOT_ENTITIES:
-                raise ValueError(f"plots may read at most {MAX_PLOT_ENTITIES} entities")
-    if spec is not None:
-        _field_numbers(node, spec.fields)
-        _check_surface(node, spec)
-    for key, value in node.items():
-        number = _number(value) if not isinstance(value, str) else None
-        if number is not None and key not in _FREE_KEYS:
-            _check_number(str(key), number)
-        elif isinstance(value, dict | list):
-            _walk(value, budget, depth + 1, decode)
-
-
-def validate_untrusted_payload(payload: Any, decode: bool = True) -> None:
-    """Check a payload a language model wrote (ValueError).
-
-    Every `dlimg` URL (nested containers included), that no element asks for a
-    huge surface (numbers are read as imagespec reads them, numeric strings
-    too), how many elements and values there are, and how much recorder
-    history `plot` may read. With `decode` an inline image is decoded far
-    enough to check its size, which takes time: call it off the event loop.
-    """
-    _walk(payload, _Budget(), 0, decode)

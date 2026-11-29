@@ -17,12 +17,12 @@ import pytest
 
 from custom_components.ble_esl import safe_images
 from custom_components.ble_esl.esl_ble.base import DevicePreset
+from custom_components.ble_esl.payload_limits import validate_untrusted_payload
 from custom_components.ble_esl.renderer import render_image
 from custom_components.ble_esl.safe_images import (
     fetch_public_image,
     is_public_address,
     resolve_public_addresses,
-    validate_untrusted_payload,
 )
 
 
@@ -238,7 +238,7 @@ def test_validate_accepts_https_and_data_and_walks_containers() -> None:
 
 
 def test_validate_limits_extents_and_pixels() -> None:
-    with pytest.raises(ValueError, match="limit"):
+    with pytest.raises(ValueError, match="canvas"):
         validate_untrusted_payload([{"type": "dlimg", "url": data_url(), "xsize": 100000}])
     with pytest.raises(ValueError, match="pixel limit"):
         validate_untrusted_payload([{"type": "dlimg", "url": data_url((6000, 6000))}])
@@ -255,6 +255,28 @@ def test_render_image_untrusted_refuses_local_files_and_private_hosts() -> None:
     assert render_image(hass, preset, [element], untrusted=True).size == (64, 32)
 
 
+def test_resolve_is_bounded_by_the_deadline() -> None:
+    release = threading.Event()
+
+    def slow_lookup(*args, **kwargs):
+        release.wait(5)
+        return addrinfo("93.184.216.34")
+
+    started = time.monotonic()
+    with (
+        patch("socket.getaddrinfo", side_effect=slow_lookup),
+        pytest.raises(RenderError, match="timed out"),
+    ):
+        resolve_public_addresses("slow.example", 443, 0.2)
+    release.set()
+    assert time.monotonic() - started < 2
+    with (
+        patch("socket.getaddrinfo", side_effect=UnicodeError("label too long")),
+        pytest.raises(RenderError, match="cannot be resolved"),
+    ):
+        resolve_public_addresses("x" * 100 + ".example", 443)
+
+
 def test_pinned_connection_uses_checked_address_and_hostname_for_tls() -> None:
     raw = MagicMock(name="raw socket")
     wrapped = MagicMock(name="tls socket")
@@ -267,7 +289,10 @@ def test_pinned_connection_uses_checked_address_and_hostname_for_tls() -> None:
         connection = safe_images._PinnedHTTPSConnection("img.example", 443, "93.184.216.34", 7.0)
         connection.connect()
     create.assert_called_once_with(("93.184.216.34", 443), 7.0)
-    context.wrap_socket.assert_called_once_with(raw, server_hostname="img.example")
+    context.wrap_socket.assert_called_once_with(
+        raw, server_hostname="img.example", do_handshake_on_connect=False
+    )
+    wrapped.do_handshake.assert_called_once()
     assert connection.sock is wrapped
 
     context.wrap_socket.side_effect = OSError("handshake")
@@ -346,69 +371,3 @@ def test_fetch_once_reads_a_fast_body_from_a_real_socket(socket_enabled) -> None
         )
     assert result == (200, None, b"abc")
     thread.join(5)
-
-
-def _dlimg(**extra):
-    return {"type": "dlimg", "x": 0, "y": 0, "xsize": 8, "ysize": 8, "url": data_url(), **extra}
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        [_dlimg(xsize="100000", ysize="100000")],
-        [_dlimg(xsize=" 5000 ")],
-        [{"type": "text", "x": 0, "y": 0, "value": "a", "size": "99999"}],
-        [
-            {
-                "type": "group",
-                "elements": [
-                    {"type": "rectangle", "x_start": 0, "y_start": 0, "x_end": "1e9", "y_end": 5}
-                ],
-            }
-        ],
-        [{"type": "qrcode", "x": 0, "y": 0, "data": "a", "boxsize": 100}],
-        [{"type": "qrcode", "x": 0, "y": 0, "data": "a", "border": 100000}],
-        [{"type": "qrcode", "x": 0, "y": 0, "data": "a", "boxsize": "999"}],
-        [{"type": "datamatrix", "x": 0, "y": 0, "data": "a", "boxsize": 100}],
-        [{"type": "barcode", "x": 0, "y": 0, "data": "1234", "dpi": 100000}],
-        [{"type": "barcode", "x": 0, "y": 0, "data": "1234", "module_width": 50}],
-        [{"type": "barcode", "x": 0, "y": 0, "data": "1234", "module_height": 5000}],
-        [{"type": "plot", "data": [{"entity": "sensor.a"}], "duration": 10**9}],
-        [{"type": "plot", "data": [{"entity": "sensor.a"}], "duration": "9999999"}],
-        [{"type": "plot", "data": [{"entity": f"sensor.e{i}"} for i in range(9)]}],
-        [
-            {"type": "plot", "data": [{"entity": "sensor.a"}]},
-            {"type": "plot", "data": [{"entity": f"sensor.b{i}"} for i in range(8)]},
-        ],
-        [{"type": "rectangle", "x_start": 0, "y_start": 0, "x_end": "nan", "y_end": 1}],
-        [{"type": "text", "x": 0, "y": 0, "value": "a"}] * 201,
-        [{"type": "group", "elements": [{"type": "text", "x": 0, "y": 0, "value": "a"}] * 201}],
-        [{"type": "table", "x": 0, "y": 0, "columns": ["a"], "rows": [["x"] * 50] * 200}],
-    ],
-)
-def test_validate_bounds_sizes_counts_and_history(payload) -> None:
-    with pytest.raises(ValueError):
-        validate_untrusted_payload(payload)
-
-
-def test_validate_allows_ordinary_payloads() -> None:
-    validate_untrusted_payload(
-        [
-            {"type": "qrcode", "x": 0, "y": 0, "data": "hello"},
-            {"type": "barcode", "x": 0, "y": 0, "data": "123456789012"},
-            {"type": "plot", "data": [{"entity": "sensor.a"}, {"entity": "sensor.b"}]},
-            {"type": "plot", "data": [{"entity": "sensor.a"}], "duration": "3600"},
-            {"type": "gauge", "x": 50, "y": 50, "radius": 30, "progress": 250000, "max_value": 1e6},
-            {"type": "text", "x": 0, "y": 0, "value": 1234567, "size": "22"},
-            {
-                "type": "sparkline",
-                "x": 0,
-                "y": 0,
-                "width": 50,
-                "height": 20,
-                "values": [100000, 200000],
-                "max": 500000,
-            },
-            _dlimg(xsize="296", ysize="128"),
-        ]
-    )
