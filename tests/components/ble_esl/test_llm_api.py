@@ -397,18 +397,22 @@ async def test_dry_run_does_not_refund_a_real_write(
     assert hass.data[_WRITES][wolink_entry.entry_id] == stamp
 
 
+@pytest.mark.parametrize(
+    ("target", "mode"),
+    [("async_write_entry", {}), ("async_write_guarded_entry", {"mode": "guarded"})],
+)
 async def test_unexpected_error_becomes_an_error_and_refunds(
-    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer, target, mode
 ) -> None:
     def boom(*args, **kwargs):
         raise UnicodeError("label too long")
 
     tag_writer.write_hook = None
     with (
-        patch.object(llm_api, "async_write_guarded_entry", side_effect=boom),
+        patch.object(llm_api, target, side_effect=boom),
         pytest.raises(HomeAssistantError, match="UnicodeError"),
     ):
-        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, mode="guarded")
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, **mode)
     assert wolink_entry.entry_id not in hass.data[_WRITES]
 
 
