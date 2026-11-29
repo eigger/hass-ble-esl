@@ -8,7 +8,7 @@ Bluetooth 저전력 전자가격표시기(ESL)에 레이아웃을 전송하는 H
 <!-- hass-standards:badges:start -->
 [![Release](https://img.shields.io/github/v/release/eigger/hass-ble-esl?style=flat)](https://github.com/eigger/hass-ble-esl/releases)
 [![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5?style=flat)](#설치)
-[![Home Assistant minimum](https://img.shields.io/badge/HA-%E2%89%A5%202025.12.0-41BDF5?style=flat)](hacs.json)
+[![Home Assistant minimum](https://img.shields.io/badge/HA-%E2%89%A5%202026.8.0-41BDF5?style=flat)](hacs.json)
 [![Tests](https://img.shields.io/github/actions/workflow/status/eigger/hass-ble-esl/tests.yml?branch=main&style=flat&label=Tests)](https://github.com/eigger/hass-ble-esl/actions/workflows/tests.yml)
 [![Validate](https://img.shields.io/github/actions/workflow/status/eigger/hass-ble-esl/validate.yml?branch=main&style=flat&label=Validate)](https://github.com/eigger/hass-ble-esl/actions/workflows/validate.yml)
 [![License](https://img.shields.io/github/license/eigger/hass-ble-esl?style=flat)](LICENSE)
@@ -47,7 +47,7 @@ Home Assistant 액션 한 번으로 전자종이 태그에 일정, 날씨, 센�
 
 ## 요구사항
 
-- **Home Assistant:** 2025.12.0 이상.
+- **Home Assistant:** 2026.8.0 이상.
 - **Bluetooth:** 활성 연결을 지원하는 Bluetooth 어댑터 또는 ESPHome Bluetooth 프록시. [Bluetooth](#bluetooth)를 참고하세요.
 - **기기:** [지원 태그](#지원-태그)에 나열된 태그.
 
@@ -102,7 +102,7 @@ data:
 
 **A. 공용 엔드포인트 `/api/mcp`.** **설정 → 기기 및 서비스**에서 **Model Context Protocol Server**를 추가하고 **Assist**와 **BLE ESL**을 모두 선택합니다(다중 선택). 이 통합에는 옵션 화면이 없고 항목을 하나만 만들 수 있으므로, 이미 추가했다면 삭제한 뒤 다시 추가해야 선택을 바꿀 수 있습니다. 도구 이름에는 접두어가 붙습니다(예: `ble-esl__write_tag`). 이 엔드포인트 자체는 관리자를 요구하지 않지만, BLE ESL 도구가 관리자인지 확인하고 다른 사용자는 거부합니다.
 
-**B. 전용 엔드포인트 `/api/mcp/ble_esl`.** 이 엔드포인트는 이 통합이 지원하는 최소 버전인 Home Assistant 2025.12에는 없고 2026.9에는 있으므로 최신 버전을 사용하세요. Model Context Protocol Server 통합이 추가되어 있어야 하지만 선택은 필요 없으며, Home Assistant가 관리자만 허용합니다. 클라이언트에 별도의 MCP 서버로 등록하세요. 도구 이름에 접두어가 붙지 않습니다.
+**B. 전용 엔드포인트 `/api/mcp/ble_esl`.** 이 통합이 지원하는 최소 버전인 Home Assistant 2026.8부터 사용할 수 있습니다. Model Context Protocol Server 통합이 추가되어 있어야 하지만 선택은 필요 없으며, Home Assistant가 관리자만 허용합니다. 클라이언트에 별도의 MCP 서버로 등록하세요. 도구 이름에 접두어가 붙지 않습니다.
 
 두 방법 모두 Home Assistant의 전체 URL(예: `https://ha.example.com/api/mcp/ble_esl`)을 쓰고 **관리자**로 로그인해야 합니다. MCP 인증 규격을 지원하는 클라이언트는 Home Assistant 로그인 페이지를 열고(Home Assistant가 `/.well-known/oauth-authorization-server`를 제공하고, 새 버전은 `/.well-known/oauth-protected-resource`도 제공합니다. 2025.12에서 후자가 필요한 클라이언트는 액세스 토큰을 쓰세요), 그렇지 않으면 장기 액세스 토큰을 `Authorization: Bearer <토큰>`으로 보냅니다. 클라우드에서 동작하는 클라이언트는 Home Assistant에 인터넷으로 접속할 수 있어야 합니다.
 

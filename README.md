@@ -8,7 +8,7 @@ A Home Assistant custom integration that sends layouts to Bluetooth Low Energy e
 <!-- hass-standards:badges:start -->
 [![Release](https://img.shields.io/github/v/release/eigger/hass-ble-esl?style=flat)](https://github.com/eigger/hass-ble-esl/releases)
 [![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5?style=flat)](#installation)
-[![Home Assistant minimum](https://img.shields.io/badge/HA-%E2%89%A5%202025.12.0-41BDF5?style=flat)](hacs.json)
+[![Home Assistant minimum](https://img.shields.io/badge/HA-%E2%89%A5%202026.8.0-41BDF5?style=flat)](hacs.json)
 [![Tests](https://img.shields.io/github/actions/workflow/status/eigger/hass-ble-esl/tests.yml?branch=main&style=flat&label=Tests)](https://github.com/eigger/hass-ble-esl/actions/workflows/tests.yml)
 [![Validate](https://img.shields.io/github/actions/workflow/status/eigger/hass-ble-esl/validate.yml?branch=main&style=flat&label=Validate)](https://github.com/eigger/hass-ble-esl/actions/workflows/validate.yml)
 [![License](https://img.shields.io/github/license/eigger/hass-ble-esl?style=flat)](LICENSE)
@@ -47,7 +47,7 @@ Display calendars, weather, sensor readings, or photos on e-paper tags with a si
 
 ## Requirements
 
-- **Home Assistant:** 2025.12.0 or later.
+- **Home Assistant:** 2026.8.0 or later.
 - **Bluetooth:** A Bluetooth adapter or an ESPHome Bluetooth proxy that supports active connections. See [Bluetooth](#bluetooth).
 - **Device:** A supported tag from [Supported tags](#supported-tags).
 
@@ -102,7 +102,7 @@ The integration registers an LLM API named **BLE ESL**, so an AI agent connected
 
 **A. Shared endpoint `/api/mcp`.** In **Settings → Devices & services**, add **Model Context Protocol Server** and select both **Assist** and **BLE ESL** (the selection is multiple choice). The integration has no options flow and allows a single entry, so if it is already added, delete it and add it again to change the selection. The tools then carry a prefix (for example `ble-esl__write_tag`). This endpoint does not itself require an administrator; the BLE ESL tools check it and refuse everyone else.
 
-**B. Dedicated endpoint `/api/mcp/ble_esl`.** This endpoint does not exist in Home Assistant 2025.12 (the minimum this integration supports); it is present in 2026.9, so use a recent release. It needs the Model Context Protocol Server integration to be added, but no selection, and Home Assistant restricts it to administrators. Register it in your client as a separate MCP server, with the tool names unprefixed.
+**B. Dedicated endpoint `/api/mcp/ble_esl`.** Available from Home Assistant 2026.8, the minimum this integration supports. It needs the Model Context Protocol Server integration to be added, but no selection, and Home Assistant restricts it to administrators. Register it in your client as a separate MCP server, with the tool names unprefixed.
 
 For both, use the full URL of your Home Assistant (for example `https://ha.example.com/api/mcp/ble_esl`) and sign in as an **administrator**: either an MCP client that supports the MCP authorization spec opens the Home Assistant login page (Home Assistant serves `/.well-known/oauth-authorization-server`, and in newer releases also `/.well-known/oauth-protected-resource`; with 2025.12 use the access token if your client needs the latter), or you send a long-lived access token as `Authorization: Bearer <token>`. A client hosted in the cloud needs your Home Assistant to be reachable from the internet.
 
