@@ -360,8 +360,13 @@ async def build_write_job_from_data(
     image: Image.Image | None = None,
     request_generation: int | None = None,
     preview_generation: int | None = None,
+    untrusted: bool = False,
 ) -> WriteJob:
-    """Render data supplied by a service or the visual designer."""
+    """Render data supplied by a service, the visual designer or the LLM API.
+
+    `untrusted` renders a payload a language model wrote: no local image files,
+    only public https hosts, smaller images (see renderer.render_image).
+    """
     data = entry.runtime_data
     lifecycle_generation = data.lifecycle_generation
     if preview_generation is None:
@@ -384,6 +389,8 @@ async def build_write_job_from_data(
             service_data = {**service_data, "background": design["background"]}
 
     if image is None:
+        # Only passed when set, so a stand-in renderer without the argument keeps working.
+        extra = {"untrusted": True} if untrusted else {}
         image = await hass.async_add_executor_job(
             partial(
                 render_image,
@@ -392,6 +399,7 @@ async def build_write_job_from_data(
                 repair_yaml11_keys(service_data.get("payload", "")),
                 rotate=service_data.get("rotate", 0),
                 background=service_data.get("background", "white"),
+                **extra,
             )
         )
     image_png = await hass.async_add_executor_job(encode_png, image)
@@ -833,83 +841,119 @@ def schedule_debounced_write(hass: HomeAssistant, job: WriteJob, delay_s: float)
 # ── Service handlers ─────────────────────────────────────────────────────
 
 
+async def async_write_entry(
+    hass: HomeAssistant,
+    entry: BleEslConfigEntry,
+    data: Mapping[str, Any],
+    *,
+    untrusted: bool = False,
+) -> WriteOutcome:
+    """One tag's share of ble_esl.write: always send (unless dry_run).
+
+    Ignores the Write Lock, duplicate prevention and debounce; cancels pending
+    guarded work. Shared by the service and the LLM API. A failed write raises
+    WriteFailed.
+    """
+    dry_run = data.get("dry_run", False)
+    tag = entry.runtime_data
+    preview_generation: int | None = None
+    if not dry_run:
+        # A newer physical write supersedes guarded work still rendering,
+        # without making concurrent plain writes cancel one another.
+        tag.request_generation += 1
+        preview_generation = tag.request_generation
+        cancel_pending_write(tag)
+    job = await build_write_job_from_data(
+        hass, entry, data, preview_generation=preview_generation, untrusted=untrusted
+    )
+    if dry_run:
+        return WriteOutcome("preview")
+    return await run_ble_write(hass, job)
+
+
 async def _async_write(hass: HomeAssistant, service: ServiceCall) -> ServiceResponse:
     """ble_esl.write: always send (unless dry_run)."""
-    dry_run = service.data.get("dry_run", False)
 
     async def handle(entry: BleEslConfigEntry) -> WriteOutcome:
-        data = entry.runtime_data
-        preview_generation: int | None = None
-        if not dry_run:
-            # A newer physical write supersedes guarded work still rendering,
-            # without making concurrent plain writes cancel one another.
-            data.request_generation += 1
-            preview_generation = data.request_generation
-            cancel_pending_write(data)
-        job = await build_write_job(hass, entry, service, preview_generation=preview_generation)
-        if dry_run:
-            return WriteOutcome("preview")
-        return await run_ble_write(hass, job)
+        return await async_write_entry(hass, entry, service.data)
 
     return await _for_each_target(hass, service, handle)
 
 
+async def async_write_guarded_entry(
+    hass: HomeAssistant,
+    entry: BleEslConfigEntry,
+    data: Mapping[str, Any],
+    *,
+    untrusted: bool = False,
+    debounce_ms: int | None = None,
+) -> WriteOutcome:
+    """One tag's share of ble_esl.write_guarded: duplicate guard, write lock, debounce, send.
+
+    `data` holds `payload`, `rotate`, `background` and `dry_run` as the service
+    takes them. `debounce_ms` replaces the entry's Debounce Delay (the service's
+    `debounce_override_ms`); 0 sends now and returns the real result. Shared by
+    the service and the LLM API so both behave the same. A failed write raises
+    WriteFailed.
+    """
+    dry_run = data.get("dry_run", False)
+    tag = entry.runtime_data
+    request_generation: int | None = None
+    if not dry_run:
+        tag.request_generation += 1
+        request_generation = tag.request_generation
+        # Invalidate a previous debounce as soon as this request arrives,
+        # even if its render takes longer than the old timer.
+        cancel_pending_write(tag)
+    job = await build_write_job_from_data(
+        hass,
+        entry,
+        data,
+        request_generation=request_generation,
+        preview_generation=request_generation,
+        untrusted=untrusted,
+    )
+    options = {**entry.data, **entry.options}
+    job.prevent_duplicate_send = bool(
+        options.get(CONF_PREVENT_DUPLICATE_SEND, DEFAULT_PREVENT_DUPLICATE_SEND)
+    )
+    # Also checked again under the BLE lock, so a lock turned on while a
+    # debounced write waits still stops it.
+    job.respect_write_lock = True
+
+    if dry_run:
+        # Preview only (README): leaves duplicate detection untouched.
+        return WriteOutcome("preview")
+    if (status := _dropped(job)) is not None:
+        return WriteOutcome(status)
+    if (status := _duplicate(job)) is not None:
+        # A request for the already displayed image supersedes any
+        # different payload that is still waiting to be sent.
+        return WriteOutcome(status)
+    if (status := _locked(job)) is not None:
+        return WriteOutcome(status)
+
+    if debounce_ms is None:
+        debounce_ms = int(options.get(CONF_DEBOUNCE_MS, DEFAULT_DEBOUNCE_MS))
+    if debounce_ms > 0:
+        if tag.pending_write_cancel is not None:
+            _LOGGER.info(
+                "Cancelled pending write for %s, rescheduled with %dms delay",
+                job.address,
+                debounce_ms,
+            )
+        schedule_debounced_write(hass, job, debounce_ms / 1000.0)
+        return WriteOutcome("scheduled", delay_ms=debounce_ms)
+    cancel_pending_write(tag)
+    return await run_ble_write(hass, job)
+
+
 async def _async_write_guarded(hass: HomeAssistant, service: ServiceCall) -> ServiceResponse:
     """ble_esl.write_guarded: duplicate guard, write lock, debounce, then send."""
-    dry_run = service.data.get("dry_run", False)
+    debounce_override = service.data.get("debounce_override_ms")
+    debounce_ms = None if debounce_override is None else int(debounce_override)
 
     async def handle(entry: BleEslConfigEntry) -> WriteOutcome:
-        data = entry.runtime_data
-        request_generation: int | None = None
-        if not dry_run:
-            data.request_generation += 1
-            request_generation = data.request_generation
-            # Invalidate a previous debounce as soon as this request arrives,
-            # even if its render takes longer than the old timer.
-            cancel_pending_write(data)
-        job = await build_write_job(
-            hass,
-            entry,
-            service,
-            request_generation=request_generation,
-            preview_generation=request_generation,
-        )
-        options = {**entry.data, **entry.options}
-        job.prevent_duplicate_send = bool(
-            options.get(CONF_PREVENT_DUPLICATE_SEND, DEFAULT_PREVENT_DUPLICATE_SEND)
-        )
-        # Also checked again under the BLE lock, so a lock turned on while a
-        # debounced write waits still stops it.
-        job.respect_write_lock = True
-
-        if dry_run:
-            # Preview only (README): leaves duplicate detection untouched.
-            return WriteOutcome("preview")
-        if (status := _dropped(job)) is not None:
-            return WriteOutcome(status)
-        if (status := _duplicate(job)) is not None:
-            # A request for the already displayed image supersedes any
-            # different payload that is still waiting to be sent.
-            return WriteOutcome(status)
-        if (status := _locked(job)) is not None:
-            return WriteOutcome(status)
-
-        debounce_ms = int(
-            service.data.get(
-                "debounce_override_ms",
-                options.get(CONF_DEBOUNCE_MS, DEFAULT_DEBOUNCE_MS),
-            )
-        )
-        if debounce_ms > 0:
-            if data.pending_write_cancel is not None:
-                _LOGGER.info(
-                    "Cancelled pending write for %s, rescheduled with %dms delay",
-                    job.address,
-                    debounce_ms,
-                )
-            schedule_debounced_write(hass, job, debounce_ms / 1000.0)
-            return WriteOutcome("scheduled", delay_ms=debounce_ms)
-        cancel_pending_write(data)
-        return await run_ble_write(hass, job)
+        return await async_write_guarded_entry(hass, entry, service.data, debounce_ms=debounce_ms)
 
     return await _for_each_target(hass, service, handle)

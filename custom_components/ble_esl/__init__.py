@@ -38,6 +38,7 @@ from .coordinator import BleEslPassiveBluetoothProcessorCoordinator
 from .data import BleEslRuntimeData, tag_identifier
 from .designer import KEY as DESIGNER_KEY, async_setup_designer
 from .device import format_model_name, resolve_preset
+from .llm_api import async_setup_llm_api
 from .services import (
     async_setup_services,
     cancel_pending_write,
@@ -62,9 +63,10 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up domain-wide state: the BLE write lock and the services."""
+    """Set up domain-wide state: the BLE write lock, the services and the LLM API."""
     hass.data[DATA_LOCK] = Lock()
     async_setup_services(hass)
+    async_setup_llm_api(hass)
     await async_setup_designer(hass)
     return True
 

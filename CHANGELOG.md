@@ -10,6 +10,7 @@
 
 ### Added
 
+- **LLM API for AI agents.** An LLM API named **BLE ESL** is registered, so an agent connected through Home Assistant's Model Context Protocol Server (`/api/mcp/ble_esl`, or selected in the server's configuration) can use `list_tags` (size, colors, battery, Write Lock and last write of each tag), `get_payload_guide` and `write_tag`, which draws an imagespec `payload` or a full `image` (https or `data:` URL) in `guarded` mode (like `ble_esl.write_guarded`) or `write` mode (like `ble_esl.write`). The tools are for administrators only, render in an untrusted mode (no local image files, `data:` and public `https://` images only with every redirect checked, size limits) and accept one write per tag every 30 seconds. See the README.
 - XTE device number 176 is the Poshiji PSJ-750 7.5" BWRY tag (800×480, no rotation), verified on a real tag from a user report (#360). It is now picked automatically from the advertisement; the `psj-750` preset key is unchanged, so existing config entries keep working.
 
 ### Fixed

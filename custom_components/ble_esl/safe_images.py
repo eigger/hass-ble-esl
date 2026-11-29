@@ -1,0 +1,268 @@
+"""Image loading limits for payloads written by a language model.
+
+A payload from the LLM API can be steered by text the agent read somewhere
+(prompt injection), so its `dlimg` elements get far less than a payload an
+administrator wrote: no local files, and remote images only over https from
+hosts whose addresses are all public. The fetcher resolves the host itself,
+connects to the address it checked (so a DNS answer that changes in between
+does nothing), follows a few redirects and re-checks every hop.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import http.client
+import io
+import ipaddress
+import socket
+import time
+from typing import Any
+import urllib.parse
+
+from homeassistant.util.ssl import client_context
+from imagespec import RenderError
+from PIL import Image
+
+MAX_UNTRUSTED_IMAGE_BYTES = 5 * 1024 * 1024
+"""Largest image an untrusted payload may load (downloaded or inline)."""
+MAX_UNTRUSTED_IMAGE_PIXELS = 25_000_000
+"""Largest decoded size (width x height) an untrusted payload may load."""
+FETCH_TIMEOUT_S = 15.0
+"""Deadline for one download, redirects included."""
+MAX_REDIRECTS = 3
+
+_CHUNK = 64 * 1024
+_USER_AGENT = "HomeAssistant-ble_esl"
+
+# NAT64 well-known prefix (RFC 6052): the last 32 bits are an IPv4 address.
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def is_public_address(address: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Whether an address is on the public internet.
+
+    Rejects private, loopback, link-local, shared (CGNAT), multicast, reserved
+    and unspecified addresses, and IPv6 forms that carry an IPv4 address
+    (IPv4-mapped, 6to4, Teredo, NAT64) unless that address is public too.
+    """
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded: list[ipaddress.IPv4Address] = []
+        if ip.ipv4_mapped is not None:
+            embedded.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            embedded.append(ip.sixtofour)
+        if ip.teredo is not None:
+            embedded.extend(ip.teredo)
+        if ip in _NAT64:
+            embedded.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if any(not is_public_address(v4) for v4 in embedded):
+            return False
+    return (
+        ip.is_global
+        and not ip.is_multicast
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
+
+
+def resolve_public_addresses(host: str, port: int) -> list[str]:
+    """The addresses of `host`, all of which must be public (blocking DNS)."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as err:
+        raise RenderError(f"image host {host!r} cannot be resolved: {err}") from err
+    addresses = list(dict.fromkeys(info[4][0] for info in infos))
+    if not addresses:
+        raise RenderError(f"image host {host!r} has no address")
+    for address in addresses:
+        if not is_public_address(address.split("%", 1)[0]):
+            raise RenderError(f"image host {host!r} is not a public address; refused")
+    return addresses
+
+
+def _split(url: str) -> tuple[str, int, str]:
+    """(host, port, request target) of an https URL, or RenderError."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port or 443
+    except ValueError as err:
+        raise RenderError(f"invalid image URL: {err}") from err
+    if parts.scheme.lower() != "https":
+        raise RenderError("only https image URLs are allowed")
+    if not parts.hostname:
+        raise RenderError("image URL has no host")
+    if parts.username is not None or parts.password is not None:
+        raise RenderError("image URLs with credentials are not allowed")
+    target = parts.path or "/"
+    if parts.query:
+        target += "?" + parts.query
+    return parts.hostname, port, target
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connects to an address that was already checked, verifying the host's certificate."""
+
+    def __init__(self, host: str, port: int, address: str, timeout: float) -> None:
+        super().__init__(host, port, timeout=timeout)
+        self._address = address
+        self._tls = client_context()
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self._address, self.port), self.timeout)
+        try:
+            self.sock = self._tls.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
+def _fetch_once(
+    host: str, port: int, target: str, addresses: list[str], deadline: float, max_bytes: int
+) -> tuple[int, str | None, bytes]:
+    """One GET without following redirects: (status, Location, body)."""
+    last_error: Exception | None = None
+    for address in addresses:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RenderError("image download timed out")
+        connection = _PinnedHTTPSConnection(host, port, address, remaining)
+        try:
+            connection.request(
+                "GET", target, headers={"User-Agent": _USER_AGENT, "Accept": "image/*"}
+            )
+            response = connection.getresponse()
+            if 300 <= response.status < 400:
+                return response.status, response.getheader("Location"), b""
+            if response.status != 200:
+                return response.status, None, b""
+            declared = response.getheader("Content-Length")
+            if declared and declared.isdigit() and int(declared) > max_bytes:
+                raise RenderError(f"image is {declared} bytes, over the {max_bytes} byte limit")
+            body = bytearray()
+            while chunk := response.read(_CHUNK):
+                body += chunk
+                if len(body) > max_bytes:
+                    raise RenderError(f"image exceeds the {max_bytes} byte limit")
+                if time.monotonic() > deadline:
+                    raise RenderError("image download timed out")
+            return 200, None, bytes(body)
+        except (OSError, http.client.HTTPException) as err:
+            last_error = err
+        finally:
+            connection.close()
+    raise RenderError(f"image download from {host!r} failed: {last_error}")
+
+
+def fetch_public_image(url: str) -> bytes:
+    """Download an image from a public https host (blocking; for imagespec's image_fetcher)."""
+    deadline = time.monotonic() + FETCH_TIMEOUT_S
+    for _hop in range(MAX_REDIRECTS + 1):
+        host, port, target = _split(url)
+        addresses = resolve_public_addresses(host, port)
+        status, location, body = _fetch_once(
+            host, port, target, addresses, deadline, MAX_UNTRUSTED_IMAGE_BYTES
+        )
+        if 300 <= status < 400:
+            if not location:
+                raise RenderError(f"image host answered {status} without a Location")
+            url = urllib.parse.urljoin(url, location)
+            continue
+        if status != 200:
+            raise RenderError(f"image host answered HTTP {status}")
+        check_image_size(body)
+        return body
+    raise RenderError("image URL redirected too many times")
+
+
+def check_image_size(data: bytes) -> None:
+    """Refuse an image whose decoded size is huge (reads the header only)."""
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            width, height = image.size
+    except Exception as err:
+        raise RenderError(f"not a readable image: {err}") from err
+    if width * height > MAX_UNTRUSTED_IMAGE_PIXELS:
+        raise RenderError(
+            f"image is {width}x{height} pixels, over the {MAX_UNTRUSTED_IMAGE_PIXELS} pixel limit"
+        )
+
+
+def _decode_data_url(url: str) -> bytes:
+    """The bytes of a `data:` URL, read as imagespec reads them."""
+    meta, sep, raw = url[5:].partition(",")
+    if not sep:
+        raise ValueError("dlimg: invalid data URL")
+    if meta.endswith(";base64"):
+        try:
+            return base64.b64decode(raw + "=" * (-len(raw) % 4))
+        except (ValueError, binascii.Error) as err:
+            raise ValueError("dlimg: invalid base64 in data URL") from err
+    return urllib.parse.unquote_to_bytes(raw)
+
+
+def validate_dlimg_url(url: Any, *, decode: bool = True) -> None:
+    """Allow `data:` URLs and https URLs only; raises ValueError otherwise.
+
+    With `decode`, an inline image is also decoded far enough to check its
+    byte and pixel size.
+    """
+    if not isinstance(url, str):
+        raise ValueError("dlimg: url must be a string")
+    lowered = url.strip().lower()
+    if lowered.startswith("https://"):
+        try:
+            _split(url.strip())
+        except RenderError as err:
+            raise ValueError(f"dlimg: {err}") from err
+        return
+    if lowered.startswith("data:"):
+        # base64 inflates by 4/3; the cap is on the decoded image.
+        if len(url) > MAX_UNTRUSTED_IMAGE_BYTES * 4 // 3 + 1024:
+            raise ValueError(f"dlimg: inline image is over {MAX_UNTRUSTED_IMAGE_BYTES} bytes")
+        if decode:
+            data = _decode_data_url(url.strip())
+            if len(data) > MAX_UNTRUSTED_IMAGE_BYTES:
+                raise ValueError(f"dlimg: inline image is over {MAX_UNTRUSTED_IMAGE_BYTES} bytes")
+            try:
+                check_image_size(data)
+            except RenderError as err:
+                raise ValueError(f"dlimg: {err}") from err
+        return
+    raise ValueError(
+        "dlimg: url must be an https:// URL or a data: URL (local files and http are not allowed)"
+    )
+
+
+MAX_UNTRUSTED_EXTENT = 4096
+"""Largest size a payload element may ask for (px); a canvas is under 2000."""
+_EXTENT_KEYS = ("width", "height", "xsize", "ysize", "x_size", "y_size")
+
+
+def validate_untrusted_payload(payload: Any, *, decode: bool = True) -> None:
+    """Check a payload a language model wrote (ValueError): every `dlimg` URL
+    (nested containers included) and that no element asks for a huge surface."""
+    if isinstance(payload, dict):
+        if str(payload.get("type", "")).lower() == "dlimg":
+            validate_dlimg_url(payload.get("url"), decode=decode)
+        for key in _EXTENT_KEYS:
+            value = payload.get(key)
+            if (
+                isinstance(value, int | float)
+                and not isinstance(value, bool)
+                and value > MAX_UNTRUSTED_EXTENT
+            ):
+                raise ValueError(f"{key}={value} is over the {MAX_UNTRUSTED_EXTENT} px limit")
+        for value in payload.values():
+            if isinstance(value, dict | list):
+                validate_untrusted_payload(value, decode=decode)
+    elif isinstance(payload, list):
+        for item in payload:
+            validate_untrusted_payload(item, decode=decode)

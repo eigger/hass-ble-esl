@@ -16,6 +16,8 @@ from imagespec.dispatch import render_element
 from imagespec.state import RenderState
 from PIL import Image
 
+from .safe_images import MAX_UNTRUSTED_IMAGE_BYTES, fetch_public_image, validate_untrusted_payload
+
 _LOGGER = logging.getLogger(__name__)
 
 # How long a render thread waits for the recorder to answer one history query.
@@ -39,7 +41,7 @@ async def _run_on_recorder(hass, func):
     return await get_instance(hass).async_add_executor_job(func)
 
 
-def _make_context(hass, *, default_font, palette):
+def _make_context(hass, *, default_font, palette, untrusted=False):
     def font_resolver(name):
         base_name = os.path.basename(name)
 
@@ -85,6 +87,18 @@ def _make_context(hass, *, default_font, palette):
             future.cancel()
             raise HomeAssistantError("Timed out reading history from the recorder") from err
 
+    if untrusted:
+        # Content chosen by a language model (prompt injection): no local files,
+        # a small download cap, and only public https hosts.
+        return RenderContext(
+            font_resolver=font_resolver,
+            history_provider=history_provider,
+            default_font=default_font,
+            palette=palette,
+            allow_local_images=False,
+            max_image_bytes=MAX_UNTRUSTED_IMAGE_BYTES,
+            image_fetcher=fetch_public_image,
+        )
     return RenderContext(
         font_resolver=font_resolver,
         history_provider=history_provider,
@@ -146,11 +160,14 @@ def _prepare_payload(payload, context):
     return prepared
 
 
-def prepare_payload(hass, preset, payload):
+def prepare_payload(hass, preset, payload, *, untrusted=False):
     """Produce a portable payload for export; call in an executor."""
     palette = PALETTES.get(preset.colors, ["black", "white", "red", "yellow"])
     return _prepare_payload(
-        payload, _make_context(hass, default_font="NotoSansKR-Regular.ttf", palette=palette)
+        payload,
+        _make_context(
+            hass, default_font="NotoSansKR-Regular.ttf", palette=palette, untrusted=untrusted
+        ),
     )
 
 
@@ -161,21 +178,34 @@ def render_image(
     *,
     rotate: int = 0,
     background: str = "white",
+    untrusted: bool = False,
 ) -> Image.Image:
-    """Render an imagespec payload for the device preset (CPU-bound; run in an executor)."""
+    """Render an imagespec payload for the device preset (CPU-bound; run in an executor).
+
+    `untrusted` is for payloads a language model wrote: local image files are
+    refused, remote images come only from public https hosts (see safe_images)
+    and every image is size-limited.
+    """
+    if untrusted:
+        try:
+            validate_untrusted_payload(payload)
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
     colors = getattr(preset, "colors", "BWRY")
     palette = PALETTES.get(colors, ["black", "white", "red", "yellow"])
 
     try:
         return render(
-            payload=prepare_payload(hass, preset, payload),
+            payload=prepare_payload(hass, preset, payload, untrusted=untrusted),
             width=preset.width,
             height=preset.height,
             rotate=int(rotate),
             rotate_mode="canvas",  # ESL panel: fixed resolution, background rotates
             background=background,
             dither=False,
-            context=_make_context(hass, default_font="NotoSansKR-Regular.ttf", palette=palette),
+            context=_make_context(
+                hass, default_font="NotoSansKR-Regular.ttf", palette=palette, untrusted=untrusted
+            ),
         )
     except RenderError as err:
         raise HomeAssistantError(str(err)) from err

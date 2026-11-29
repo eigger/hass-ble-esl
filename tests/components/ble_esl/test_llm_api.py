@@ -1,0 +1,343 @@
+"""The LLM API (MCP Server tools) through a real Home Assistant."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from io import BytesIO
+import json
+from typing import Any
+
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    label_registry as lr,
+    llm,
+)
+from PIL import Image
+from probatio import to_openapi
+import pytest
+import voluptuous as vol
+
+from custom_components.ble_esl import llm_api
+from custom_components.ble_esl.const import CONF_PREVENT_DUPLICATE_SEND
+from custom_components.ble_esl.llm_api import _GUIDE_ELEMENTS, _WRITES
+from tests.components.ble_esl.conftest import ADDRESS, device_id_of, setup_entry
+from tests.components.ble_esl.writes import fail, ok
+
+ADDRESS2 = "66:66:54:20:00:77"
+
+
+async def settle(hass: HomeAssistant, condition) -> None:
+    """Background tasks are not awaited by async_block_till_done: poll."""
+    for _ in range(100):
+        await hass.async_block_till_done()
+        if condition():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("condition never became true")
+
+
+def prevent_duplicates(hass: HomeAssistant, entry) -> None:
+    hass.config_entries.async_update_entry(entry, options={CONF_PREVENT_DUPLICATE_SEND: True})
+
+
+PAYLOAD = [{"type": "text", "value": "hi", "x": 0, "y": 0}]
+
+
+def png_data_url() -> str:
+    buffer = BytesIO()
+    Image.new("RGB", (8, 8), "red").save(buffer, "PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def ctx(user=None) -> llm.LLMContext:
+    return llm.LLMContext(
+        platform="test",
+        context=Context(user_id=user.id) if user else Context(),
+        language="en",
+        assistant="conversation",
+        device_id=None,
+    )
+
+
+async def call(hass: HomeAssistant, user, tool: str, **args: Any) -> dict[str, Any]:
+    return await call_with(hass, ctx(user), tool, args)
+
+
+async def call_with(hass, llm_context, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    instance = await llm.async_get_api(hass, "ble_esl", llm_context)
+    for candidate in instance.tools:
+        if candidate.name == tool:
+            return await candidate.async_call(
+                hass, llm.ToolInput(tool_name=tool, tool_args=args), llm_context
+            )
+    raise AssertionError(tool)
+
+
+async def test_api_registered_with_serializable_tools(hass: HomeAssistant, wolink_entry) -> None:
+    instance = await llm.async_get_api(hass, "ble_esl", ctx())
+    assert [tool.name for tool in instance.tools] == ["list_tags", "get_payload_guide", "write_tag"]
+    schemas = {
+        tool.name: to_openapi(tool.parameters, custom_serializer=instance.custom_serializer)
+        for tool in instance.tools
+    }
+    json.dumps(schemas)
+    write = schemas["write_tag"]
+    assert write["properties"]["payload"]["type"] == "array"
+    assert write["properties"]["payload"]["items"] == {
+        "type": "object",
+        "additionalProperties": True,
+    }
+    assert write["properties"]["image"]["type"] == "string"
+    assert write["properties"]["mode"]["enum"] == ["guarded", "write"]
+    assert write["properties"]["rotate"]["enum"] == [0, 90, 180, 270]
+    assert write["required"] == ["tag"]
+
+
+@pytest.mark.parametrize("who", ["no_context", "no_user", "read_only", "inactive_admin"])
+async def test_tools_require_an_admin(
+    hass: HomeAssistant, wolink_entry, hass_read_only_user, who: str
+) -> None:
+    llm_context = ctx()
+    if who == "no_context":
+        llm_context.context = None
+    elif who == "read_only":
+        llm_context = ctx(hass_read_only_user)
+    elif who == "inactive_admin":
+        user = await hass.auth.async_create_user("gone", group_ids=["system-admin"])
+        await hass.auth.async_update_user(user, is_active=False)
+        llm_context = ctx(user)
+    for tool in ("list_tags", "get_payload_guide", "write_tag"):
+        args = {"tag": ADDRESS, "payload": PAYLOAD} if tool == "write_tag" else {}
+        with pytest.raises(HomeAssistantError, match="administrators only"):
+            await call_with(hass, llm_context, tool, args)
+
+
+async def test_list_tags(hass: HomeAssistant, wolink_entry, hass_admin_user) -> None:
+    device_id = device_id_of(hass)
+    area = ar.async_get(hass).async_create("Kitchen")
+    label = lr.async_get(hass).async_create("Fridge")
+    dr.async_get(hass).async_update_device(device_id, area_id=area.id, labels={label.label_id})
+    wolink_entry.runtime_data.write_lock = True
+
+    result = await call(hass, hass_admin_user, "list_tags")
+    (tag,) = result["tags"]
+    assert tag["address"] == ADDRESS
+    assert tag["label"] == "54200055"
+    assert tag["device_id"] == device_id
+    assert tag["area"] == "Kitchen" and tag["labels"] == ["Fridge"]
+    assert (tag["width"], tag["height"]) == (296, 128)
+    assert tag["colors"] == "BWRY"
+    assert tag["palette"] == ["black", "white", "red", "yellow"]
+    assert tag["write_lock"] is True
+    json.dumps(result)
+
+    for query in ("kitchen", "fridge", "00:55", "54200055"):
+        assert len((await call(hass, hass_admin_user, "list_tags", query=query))["tags"]) == 1
+    assert (await call(hass, hass_admin_user, "list_tags", query="garage"))["tags"] == []
+
+
+async def test_resolve_tag(hass: HomeAssistant, wolink_entry, enable_bluetooth) -> None:
+    second = await setup_entry(hass, address=ADDRESS2)
+    resolve = llm_api.resolve_tag
+    assert resolve(hass, ADDRESS) is wolink_entry
+    assert resolve(hass, ADDRESS2.lower()) is second
+    assert resolve(hass, ADDRESS2.replace(":", "")) is second
+    assert resolve(hass, device_id_of(hass, ADDRESS2)) is second
+    name = llm_api._device_name(hass, wolink_entry)
+    with pytest.raises(HomeAssistantError, match="several tags"):
+        resolve(hass, "Zhsunyco")  # both device names contain it
+    assert resolve(hass, name) is wolink_entry
+    assert resolve(hass, "54200077") is second  # label id
+    with pytest.raises(HomeAssistantError, match="No tag matches") as err:
+        resolve(hass, "nothing")
+    assert ADDRESS in str(err.value) and ADDRESS2 in str(err.value)
+
+
+async def test_payload_guide(hass: HomeAssistant, wolink_entry, hass_admin_user) -> None:
+    guide = await call(hass, hass_admin_user, "get_payload_guide")
+    assert len(guide["elements"]) == len(_GUIDE_ELEMENTS)
+    assert "text" in guide["all_types"] and "dlimg" in guide["all_types"]
+    assert any(line.startswith("text: x*") for line in guide["elements"])
+    full = await call(hass, hass_admin_user, "get_payload_guide", element="dlimg")
+    assert {f["name"] for f in full["fields"]} >= {"url", "xsize", "mode", "visible"}
+    with pytest.raises(HomeAssistantError, match="Unknown element"):
+        await call(hass, hass_admin_user, "get_payload_guide", element="nope")
+
+
+def test_guide_keys_exist_in_imagespec() -> None:
+    from imagespec.registry import get_spec
+
+    for name, keys in _GUIDE_ELEMENTS.items():
+        spec = get_spec(name)
+        assert spec is not None, name
+        for key in keys:
+            assert spec.field(key) is not None, (name, key)
+
+
+async def test_payload_xor_image(hass: HomeAssistant, wolink_entry, hass_admin_user) -> None:
+    for args in ({}, {"payload": PAYLOAD, "image": png_data_url()}):
+        with pytest.raises(HomeAssistantError, match="exactly one"):
+            await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, **args)
+    with pytest.raises(vol.Invalid):
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, mode="x")
+    with pytest.raises(HomeAssistantError, match="empty"):
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=[])
+
+
+@pytest.mark.parametrize(
+    "element",
+    [
+        {"type": "dlimg", "x": 0, "y": 0, "xsize": 8, "ysize": 8, "url": "/etc/passwd"},
+        {"type": "dlimg", "x": 0, "y": 0, "xsize": 8, "ysize": 8, "url": "http://localhost/a.png"},
+        {"type": "dlimg", "x": 0, "y": 0, "xsize": 8, "ysize": 8, "url": "file:///etc/hosts"},
+        {
+            "type": "group",
+            "elements": [
+                {"type": "dlimg", "x": 0, "y": 0, "xsize": 8, "ysize": 8, "url": "/etc/passwd"}
+            ],
+        },
+        {"type": "nonsense"},
+        {"type": "text", "x": 0},
+    ],
+)
+async def test_bad_payloads_are_refused(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer, element
+) -> None:
+    with pytest.raises(HomeAssistantError):
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=[element])
+    assert tag_writer.renders == []
+    assert hass.data.get(_WRITES, {}) == {}
+
+
+@pytest.mark.parametrize(
+    "image", ["/etc/passwd", "http://localhost/a.png", "https://u:p@x.com/a", "data:text/plain,hi"]
+)
+async def test_bad_images_are_refused(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer, image
+) -> None:
+    with pytest.raises(HomeAssistantError):
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, image=image)
+
+
+async def test_image_becomes_full_canvas_dlimg(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    url = png_data_url()
+    result = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, image=url, dry_run=True)
+    assert result["status"] == "preview" and result["canvas"] == {"width": 296, "height": 128}
+    (render,) = tag_writer.renders
+    assert render["untrusted"] is True
+    assert render["payload"] == [
+        {"type": "dlimg", "x": 0, "y": 0, "xsize": 296, "ysize": 128, "url": url, "mode": "fit"}
+    ]
+    await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, image=url, dry_run=True, rotate=90)
+    assert tag_writer.renders[-1]["payload"][0]["xsize"] == 128
+    assert tag_writer.renders[-1]["payload"][0]["ysize"] == 296
+    assert tag_writer.renders[-1]["rotate"] == 90
+
+
+async def test_unknown_key_is_a_warning(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    result = await call(
+        hass,
+        hass_admin_user,
+        "write_tag",
+        tag=ADDRESS,
+        payload=[{"type": "text", "x": 0, "y": 0, "value": "a", "colour": "red"}],
+        dry_run=True,
+    )
+    assert result["status"] == "preview" and "colour" in result["warnings"][0]
+
+
+async def test_write_sends_and_rate_limits(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    prevent_duplicates(hass, wolink_entry)
+    result = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+    assert result["status"] == "written" and result["attempts"] == 1
+    assert tag_writer.write_prepared.await_count == 1
+    assert tag_writer.renders[0]["untrusted"] is True
+
+    with pytest.raises(HomeAssistantError, match=r"retry after \d+ seconds"):
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, mode="write")
+    # A dry run is not limited.
+    dry = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, dry_run=True)
+    assert dry["status"] == "preview"
+
+    hass.data[_WRITES][wolink_entry.entry_id] -= 31
+    again = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+    assert again["status"] == "duplicate"  # guarded: the same image is on the tag
+    assert tag_writer.write_prepared.await_count == 1
+
+
+async def test_modes_differ_by_write_lock_and_duplicate(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    prevent_duplicates(hass, wolink_entry)
+    wolink_entry.runtime_data.write_lock = True
+    locked = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+    assert locked["status"] == "locked"
+    assert tag_writer.write_prepared.await_count == 0
+    # Nothing was sent, so the rate limit is not used up: mode write goes straight through.
+    sent = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, mode="write"
+    )
+    assert sent["status"] == "written"
+    assert tag_writer.write_prepared.await_count == 1
+
+    wolink_entry.runtime_data.write_lock = False
+    hass.data[_WRITES][wolink_entry.entry_id] -= 31
+    dup = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+    assert dup["status"] == "duplicate"
+    hass.data.get(_WRITES, {}).pop(wolink_entry.entry_id, None)
+    forced = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, mode="write"
+    )
+    assert forced["status"] == "written"
+    assert tag_writer.write_prepared.await_count == 2
+
+
+async def test_failed_write_reports_error(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    tag_writer.write_result = fail("boom", connect=0.1)
+    result = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+    assert result["status"] == "failed" and "boom" in result["error"]
+    assert result["attempts"] >= 1
+    # The tag was tried, so the interval applies.
+    with pytest.raises(HomeAssistantError, match="retry after"):
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+
+
+async def test_wait_timeout_and_background(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer, monkeypatch
+) -> None:
+    release = asyncio.Event()
+
+    async def hold(ble_device, preset, image, **kwargs):
+        await release.wait()
+        return ok(transfer=0.1)
+
+    tag_writer.write_hook = hold
+    monkeypatch.setattr(llm_api, "WAIT_TIMEOUT_S", 0.05)
+    result = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+    assert result["status"] == "in_progress"
+    release.set()
+    await settle(hass, lambda: wolink_entry.runtime_data.last_image_data is not None)
+    assert wolink_entry.runtime_data.reports.last["success"] is True
+    assert wolink_entry.runtime_data.last_image_data is not None
+
+    # wait=False answers at once, the write still runs.
+    hass.data[_WRITES][wolink_entry.entry_id] -= 31
+    tag_writer.write_hook = None
+    before = tag_writer.write_prepared.await_count
+    result = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, mode="write", wait=False
+    )
+    assert result["status"] == "in_progress"
+    await settle(hass, lambda: tag_writer.write_prepared.await_count == before + 1)

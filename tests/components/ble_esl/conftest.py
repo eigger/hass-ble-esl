@@ -139,6 +139,8 @@ class TagWriter:
     write_hook: Callable[..., Awaitable[Scripted | WriteResult]] | None = None
     encoded: list[str] = field(default_factory=list)
     """Addresses whose image has been encoded (prepare_image ran), in order."""
+    renders: list[dict[str, Any]] = field(default_factory=list)
+    """What the stubbed renderer was asked: payload, rotate, background, untrusted."""
 
     def sent_image(self, call_index: int = -1) -> Image.Image:
         """The image handed to the protocol on the n-th write."""
@@ -173,7 +175,10 @@ def tag_writer() -> TagWriter:
             raise Unreachable(address)
         return BLEDevice(address, "WOLINK", {})
 
-    def fake_render(hass, preset, payload, *, rotate=0, background="white"):
+    def fake_render(hass, preset, payload, *, rotate=0, background="white", untrusted=False):
+        writer.renders.append(
+            {"payload": payload, "rotate": rotate, "background": background, "untrusted": untrusted}
+        )
         img = Image.new("RGB", (preset.width, preset.height), "white")
         img.putpixel((0, 0), (len(str(payload)) % 256, 0, 0))
         return img
