@@ -100,8 +100,8 @@ async def test_api_registered_with_serializable_tools(hass: HomeAssistant, wolin
     assert write["properties"]["payload"]["type"] == "array"
     assert write["properties"]["payload"]["items"]["type"] == "object"
     assert write["properties"]["image"]["type"] == "string"
-    assert write["properties"]["mode"]["enum"] == ["guarded", "write"]
-    assert write["properties"]["rotate"]["enum"] == [0, 90, 180, 270]
+    assert list(write["properties"]["mode"]["enum"]) == ["guarded", "write"]
+    assert list(write["properties"]["rotate"]["enum"]) == [0, 90, 180, 270]
     assert write["required"] == ["tag"]
 
 
