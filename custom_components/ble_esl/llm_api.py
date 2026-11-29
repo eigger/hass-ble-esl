@@ -10,6 +10,7 @@ elsewhere, so it gets no local files and only public https images.
 from __future__ import annotations
 
 import asyncio
+from io import BytesIO
 import logging
 import time
 from typing import Any
@@ -26,16 +27,18 @@ from homeassistant.helpers import (
 )
 from homeassistant.util.hass_dict import HassKey
 from homeassistant.util.json import JsonObjectType
+from imagespec.colors import NAMED_COLORS
 from imagespec.registry import get_spec, known_types
 from imagespec.spec import COMMON_FIELDS, UNSET
 from imagespec.validate import validate
+from PIL import Image
 import voluptuous as vol
 
 from .const import CONF_MODEL, DEFAULT_MODEL, DOMAIN
 from .device import resolve_preset
 from .payload_limits import ALLOWED_TYPES, validate_untrusted_payload
 from .renderer import PALETTES, oriented_preset
-from .safe_images import validate_dlimg_url
+from .safe_images import _decode_data_url, validate_dlimg_url
 from .services import (
     WriteFailed,
     WriteOutcome,
@@ -88,6 +91,14 @@ API_PROMPT = (
     f"one write per {int(MIN_WRITE_INTERVAL_S)} s."
 )
 
+MAX_SUMMARY_TAGS = 20
+"""Tags named in write_tag's description; the rest are left to list_tags."""
+IMAGE_OFF_PALETTE_SHARE = 0.02
+"""Share of off-palette pixels in an image above which write_tag warns."""
+_INSPECT_SIDE = 128
+"""Longest side of the copy used to count off-palette pixels (speed, not accuracy)."""
+_MAX_INSPECTED_DLIMGS = 5
+
 
 def async_setup_llm_api(hass: HomeAssistant) -> None:
     """Register the API once per Home Assistant instance."""
@@ -98,15 +109,31 @@ class BleEslLLMAPI(llm.API):
     """The BLE ESL tools, offered to LLM agents."""
 
     async def async_get_api_instance(self, llm_context: llm.LLMContext) -> llm.APIInstance:
+        # MCP clients mostly see tool descriptions only (not the prompt), so the
+        # tags go in write_tag's description (and not in the prompt, which an Assist
+        # agent would then get twice). The shared /api/mcp endpoint is open to every user:
+        # names and addresses are listed for administrators only.
+        summary = ""
+        if await _is_admin(self.hass, llm_context):
+            summary = _tag_summary(self.hass)
         return llm.APIInstance(
             api=self,
             api_prompt=API_PROMPT,
             llm_context=llm_context,
-            tools=[ListTagsTool(), PayloadGuideTool(), WriteTagTool()],
+            tools=[ListTagsTool(), PayloadGuideTool(), WriteTagTool(summary)],
             # The serializer Home Assistant's own Assist API uses: it returns the
             # "unsupported" marker of whichever schema converter the MCP Server has.
             custom_serializer=llm.selector_serializer,
         )
+
+
+async def _is_admin(hass: HomeAssistant, llm_context: llm.LLMContext) -> bool:
+    """Whether the caller is an active administrator."""
+    context = llm_context.context
+    user = None
+    if context is not None and context.user_id:
+        user = await hass.auth.async_get_user(context.user_id)
+    return user is not None and user.is_active and user.is_admin
 
 
 async def _require_admin(hass: HomeAssistant, llm_context: llm.LLMContext) -> None:
@@ -116,11 +143,7 @@ async def _require_admin(hass: HomeAssistant, llm_context: llm.LLMContext) -> No
     the generic one, and a payload can make the integration fetch images and
     change what every user sees, so the tools check for themselves.
     """
-    context = llm_context.context
-    user = None
-    if context is not None and context.user_id:
-        user = await hass.auth.async_get_user(context.user_id)
-    if user is None or not user.is_active or not user.is_admin:
+    if not await _is_admin(hass, llm_context):
         raise HomeAssistantError("The BLE ESL tools are available to administrators only.")
 
 
@@ -197,6 +220,39 @@ def _last_write(entry: BleEslConfigEntry) -> dict[str, Any] | None:
     return summary
 
 
+def _palette_names(preset: Any) -> list[str]:
+    """The color names the tag can show."""
+    return PALETTES.get(preset.colors, ["black", "white", "red", "yellow"])
+
+
+def _sort_tags(tags: list[dict[str, Any]]) -> None:
+    tags.sort(key=lambda tag: (str(tag.get("name", "")).lower(), tag["address"]))
+
+
+def _tag_summary(hass: HomeAssistant) -> str:
+    """One compact line naming the loaded tags with size and palette, or "" if none.
+
+    Never raises: a tag whose info cannot be built is left out.
+    """
+    tags = []
+    for entry in _loaded_entries(hass):
+        try:
+            tags.append(tag_info(hass, entry))
+        except Exception:
+            _LOGGER.debug("No summary for tag %s", entry.title, exc_info=True)
+    _sort_tags(tags)
+    parts = [
+        f"{tag.get('name', tag['address'])} ({tag['address']}) {tag['width']}x{tag['height']} "
+        f"{tag['colors']} {'/'.join(tag['palette'])}"
+        for tag in tags[:MAX_SUMMARY_TAGS]
+    ]
+    if not parts:
+        return ""
+    if len(tags) > MAX_SUMMARY_TAGS:
+        parts.append(f"{len(tags) - MAX_SUMMARY_TAGS} more: call list_tags")
+    return "Tags: " + "; ".join(parts)
+
+
 def tag_info(hass: HomeAssistant, entry: BleEslConfigEntry) -> dict[str, Any]:
     """What an agent needs to know about one tag."""
     data = entry.runtime_data
@@ -218,7 +274,7 @@ def tag_info(hass: HomeAssistant, entry: BleEslConfigEntry) -> dict[str, Any]:
         "width": preset.width,
         "height": preset.height,
         "colors": preset.colors,
-        "palette": PALETTES.get(preset.colors, ["black", "white", "red", "yellow"]),
+        "palette": _palette_names(preset),
         "connected": data.connectivity_coordinator.data is True,
         "battery_percent": battery,
         "write_lock": data.write_lock,
@@ -314,7 +370,7 @@ class ListTagsTool(llm.Tool):
             entry for entry in _loaded_entries(hass) if not query or _matches(hass, entry, query)
         ]
         tags = [tag_info(hass, entry) for entry in entries]
-        tags.sort(key=lambda tag: (str(tag.get("name", "")).lower(), tag["address"]))
+        _sort_tags(tags)
         return {"tags": tags}
 
 
@@ -345,7 +401,10 @@ _GUIDE_RULES = (
     "the canvas edge; use text_fit to shrink or wrap into a box.",
     "Icons: `icon` value `mdi:name` (Material Design Icons) or `fa:name` (Font Awesome Free).",
     "Images: dlimg `url` must be https:// or a data: URL; xsize/ysize resize it, mode fit "
-    "(letterbox), fill (crop) or stretch. Local files and http are refused.",
+    "(letterbox), fill (crop) or stretch. Local files and http are refused. An image you "
+    "generate should already be xsize x ysize and use only the tag's palette colors as flat "
+    "fills (no gradients, anti-aliasing or photo shading), or it is snapped to the nearest "
+    "palette color.",
     "Containers: `group` / `stack` (also `row`, `column`) hold child `elements`. "
     "An element can take `visible: false`. Use write_tag dry_run to check, then write.",
 )
@@ -456,29 +515,164 @@ def _check_image(image: str) -> None:
         raise HomeAssistantError(f"image: {err}") from err
 
 
+def _fit_size(size: tuple[int, int], box: tuple[int, int]) -> tuple[int, int]:
+    """The size `size` is scaled to inside `box`, keeping its aspect ratio."""
+    scale = min(box[0] / size[0], box[1] / size[1])
+    return max(1, round(size[0] * scale)), max(1, round(size[1] * scale))
+
+
+def _inspect_data_image(
+    url: Any,
+    palette: list[str],
+    background: str,
+    target: tuple[int, int] | None,
+    *,
+    mode: str = "fit",
+    rotate: float = 0,
+) -> list[str]:
+    """Warnings about an inline image that will be resized or recolored; [] for anything else.
+
+    `target` is the size it is drawn at (None: unknown, skip the size check).
+    `mode` and `rotate` are the dlimg's own: rotation happens before resizing.
+    Validation has already run, so a decode problem here just means no warning.
+    Blocking (decodes the image): run in an executor.
+    """
+    if not isinstance(url, str) or not url.strip().lower().startswith("data:"):
+        return []
+    try:
+        with Image.open(BytesIO(_decode_data_url(url.strip()))) as source:
+            size = source.size
+            lossy = source.format == "JPEG"
+            # Shrink before converting (JPEGs decode at reduced size). Nearest-neighbour
+            # keeps exact colors, so a flat drawing stays flat.
+            source.thumbnail((_INSPECT_SIDE, _INSPECT_SIDE), Image.Resampling.NEAREST)
+            rgba = source.convert("RGBA")
+        warnings: list[str] = []
+        if rotate % 90 == 0 and rotate % 180 != 0:
+            size = (size[1], size[0])  # imagespec rotates the source before resizing
+        if target is not None and rotate % 90 == 0 and size != target:
+            w, h = size
+            if w * target[1] == h * target[0]:
+                fitted = f"it will be resized to {target[0]}x{target[1]}"
+            elif mode in ("fit", "contain"):
+                fit = _fit_size(size, target)
+                fitted = f"it will be fitted to {fit[0]}x{fit[1]} with empty bars"
+            elif mode == "fill":
+                fitted = f"it will be scaled and cropped to {target[0]}x{target[1]}"
+            else:
+                fitted = f"it will be stretched to {target[0]}x{target[1]}"
+            warnings.append(
+                f"The image is {w}x{h} but the target is {target[0]}x{target[1]}; {fitted}."
+            )
+        base = Image.new("RGBA", rgba.size, NAMED_COLORS.get(background, NAMED_COLORS["white"]))
+        flat = Image.alpha_composite(base, rgba).convert("RGB")
+        exact = {tuple(NAMED_COLORS[name][:3]) for name in palette}
+        pixels = flat.width * flat.height
+        colors = flat.getcolors(maxcolors=pixels) or []
+        off = sum(count for count, color in colors if color not in exact)
+        if pixels and off / pixels > IMAGE_OFF_PALETTE_SHARE:
+            warnings.append(
+                f"{round(100 * off / pixels)}% of the image's pixels are not exactly "
+                f"{', '.join(palette)} (gradients, anti-aliasing or other colors); "
+                "they will be snapped to the nearest palette color."
+            )
+        if warnings:
+            where = f" at {target[0]}x{target[1]}" if target is not None else ""
+            if lossy and len(warnings) > 0 and "not exactly" in warnings[-1]:
+                warnings[-1] += " JPEG cannot keep exact colors."
+            warnings[-1] += f" Redraw{where} using only {', '.join(palette)}, saved as PNG."
+        return warnings
+    except Exception:
+        _LOGGER.debug("Could not inspect the image", exc_info=True)
+        return []
+
+
+def _dlimgs(elements: Any) -> list[dict[str, Any]]:
+    """dlimg elements in a payload, nested containers included."""
+    found: list[dict[str, Any]] = []
+    if not isinstance(elements, list):
+        return found
+    for element in elements:
+        if not isinstance(element, dict):
+            continue
+        if element.get("type") == "dlimg":
+            found.append(element)
+        found.extend(_dlimgs(element.get("elements")))
+    return found
+
+
+def _payload_image_warnings(
+    payload: list[dict[str, Any]], palette: list[str], background: str
+) -> list[str]:
+    """Warnings for the first few inline images in a payload (blocking)."""
+    warnings: list[str] = []
+    for element in _dlimgs(payload)[:_MAX_INSPECTED_DLIMGS]:
+        xsize, ysize = element.get("xsize"), element.get("ysize")
+        numbers = (int, float)
+        target = (
+            (round(xsize), round(ysize))
+            if isinstance(xsize, numbers) and isinstance(ysize, numbers)
+            else None
+        )
+        rotate = element.get("rotate", 0)
+        warnings.extend(
+            _inspect_data_image(
+                element.get("url"),
+                palette,
+                background,
+                target,
+                mode=str(element.get("mode") or "stretch"),  # imagespec's default
+                rotate=rotate if isinstance(rotate, int | float) else 0,
+            )
+        )
+    return warnings
+
+
 class WriteTagTool(llm.Tool):
     """Send content to a tag."""
 
     name = "write_tag"
     integration = DOMAIN
     description = (
-        "Draw on a tag's e-paper display. Give exactly one of `payload` (a list of drawing "
-        "elements; see get_payload_guide) or `image` (https URL or data:image/...;base64 URL, "
-        "scaled to fit the canvas). Sizes and colors come from list_tags. `dry_run` only renders. "
+        "Draw on a tag's e-paper display, which shows only 2-4 colors. First get the tag's canvas "
+        "width x height and palette (list_tags, or the Tags line below). Give exactly one of "
+        "`payload` (a list of drawing elements; see get_payload_guide; preferred for text and "
+        "shapes) or `image` (https URL or data:image/...;base64 URL): an image you draw must be "
+        "exactly the canvas width x height (swapped for rotate 90/270) and use only the palette "
+        "colors as flat fills, no gradients, anti-aliasing or photo shading, or it is letterboxed "
+        "and snapped to the nearest palette color. A dlimg in a payload follows the same rule "
+        "for its xsize x ysize. "
+        "`dry_run` only renders. "
         "`mode` guarded (default, like ble_esl.write_guarded) skips the send when the tag's Write "
         "Lock is on or, when the tag's Prevent Duplicate Send option is on, the image is unchanged; "
         "`write` (like ble_esl.write) always sends. "
         f"One write per tag per {int(MIN_WRITE_INTERVAL_S)} s. Statuses: written, failed, "
-        "duplicate, locked, dropped, preview, in_progress (the write continues; check list_tags)."
+        "duplicate, locked, dropped, preview, in_progress (the write continues; check list_tags). "
+        "Read the result's `warnings`: they say how to redraw."
     )
     parameters = vol.Schema(
         {
             vol.Required(
-                "tag", description="Address, label id, device name or device_id from list_tags"
+                "tag",
+                description="Address, label id, device name or device_id from list_tags "
+                "(look up its width x height and palette first)",
             ): cv.string,
-            vol.Optional("payload", description="Drawing elements"): [dict],
-            vol.Optional("image", description="https URL or data:image/...;base64 URL"): cv.string,
-            vol.Optional("rotate", default=0): vol.All(vol.Coerce(int), vol.In((0, 90, 180, 270))),
+            vol.Optional(
+                "payload",
+                description="Drawing elements (see get_payload_guide), within the tag's "
+                "width x height, in its palette colors",
+            ): [dict],
+            vol.Optional(
+                "image",
+                description="https URL or data:image/...;base64 URL. Generate it at exactly the "
+                "canvas width x height (swapped for rotate 90/270), only palette colors, flat "
+                "fills; anything else is letterboxed and snapped to the nearest palette color",
+            ): cv.string,
+            vol.Optional(
+                "rotate",
+                default=0,
+                description="Degrees 0/90/180/270; 90 and 270 swap the canvas width and height",
+            ): vol.All(vol.Coerce(int), vol.In((0, 90, 180, 270))),
             vol.Optional("background", default="white"): vol.In(BACKGROUNDS),
             vol.Optional(
                 "mode", default="guarded", description="guarded or write (see description)"
@@ -489,6 +683,11 @@ class WriteTagTool(llm.Tool):
             ): cv.boolean,
         }
     )
+
+    def __init__(self, tag_summary: str = "") -> None:
+        """`tag_summary` (see _tag_summary) is appended to the description."""
+        if tag_summary:
+            self.description = f"{type(self).description}\n{tag_summary}"
 
     async def async_call(
         self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext
@@ -508,9 +707,19 @@ class WriteTagTool(llm.Tool):
         ).preset
         canvas = oriented_preset(preset, args["rotate"])
         warnings: list[str] = []
+        palette = _palette_names(preset)
 
         if has_image:
             await hass.async_add_executor_job(_check_image, args["image"])
+            warnings += await hass.async_add_executor_job(
+                lambda: _inspect_data_image(
+                    args["image"],
+                    palette,
+                    args["background"],
+                    (canvas.width, canvas.height),
+                    mode="fit",
+                )
+            )
             payload: list[dict[str, Any]] = [
                 {
                     "type": "dlimg",
@@ -538,6 +747,9 @@ class WriteTagTool(llm.Tool):
                 raise HomeAssistantError(
                     "Invalid payload: " + "; ".join(errors[:10]) + " (see get_payload_guide)"
                 )
+            warnings += await hass.async_add_executor_job(
+                _payload_image_warnings, payload, palette, args["background"]
+            )
 
         dry_run = args["dry_run"]
         writes = hass.data.setdefault(_WRITES, {})
@@ -574,7 +786,12 @@ class WriteTagTool(llm.Tool):
         )
         task.add_done_callback(_log_task_failure)
         if not args["wait"]:
-            return {"status": "in_progress", "tag": data.address, **_canvas(canvas)}
+            return {
+                "status": "in_progress",
+                "tag": data.address,
+                **_canvas(canvas),
+                **_warnings(warnings),
+            }
 
         # asyncio.wait leaves the task running when it times out or when this
         # call is cancelled, so the write continues either way.
@@ -585,6 +802,7 @@ class WriteTagTool(llm.Tool):
                 "tag": data.address,
                 "note": "Still transferring; check list_tags for the result.",
                 **_canvas(canvas),
+                **_warnings(warnings),
             }
         result = task.result()
         if result["status"] == "error":
@@ -646,6 +864,10 @@ def _canvas(canvas: Any) -> dict[str, Any]:
     return {"canvas": {"width": canvas.width, "height": canvas.height}}
 
 
+def _warnings(warnings: list[str]) -> dict[str, Any]:
+    return {"warnings": warnings[:10]} if warnings else {}
+
+
 def _result(
     address: str, outcome: WriteOutcome, canvas: Any, warnings: list[str]
 ) -> dict[str, Any]:
@@ -659,8 +881,7 @@ def _result(
     if note := _STATUS_NOTES.get(outcome.status):
         result["note"] = note
     result.update(_canvas(canvas))
-    if warnings:
-        result["warnings"] = warnings[:10]
+    result.update(_warnings(warnings))
     return result
 
 
