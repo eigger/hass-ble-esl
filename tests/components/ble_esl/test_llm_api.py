@@ -453,3 +453,221 @@ async def test_dry_runs_are_rate_limited_per_tag(
         hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, dry_run=True
     )
     assert again["status"] == "preview"
+
+
+# ── Tag summary in descriptions ─────────────────────────────────────────
+
+
+async def write_description(hass: HomeAssistant, user) -> tuple[str, str]:
+    instance = await llm.async_get_api(hass, "ble_esl", ctx(user))
+    (tool,) = (tool for tool in instance.tools if tool.name == "write_tag")
+    return tool.description, instance.api_prompt
+
+
+async def test_description_lists_tags_for_admin_only(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, hass_read_only_user
+) -> None:
+    description, prompt = await write_description(hass, hass_admin_user)
+    assert f"({ADDRESS}) 296x128 BWRY black/white/red/yellow" in description
+    assert "Tags:" not in prompt and ADDRESS not in prompt  # the prompt would repeat it
+    assert description.startswith(llm_api.WriteTagTool.description)
+
+    for user in (None, hass_read_only_user):
+        description, prompt = await write_description(hass, user)
+        assert description == llm_api.WriteTagTool.description
+        assert prompt == llm_api.API_PROMPT
+        assert ADDRESS not in description + prompt
+
+
+async def test_description_without_tags_has_no_tag_line(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    with patch.object(llm_api, "_loaded_entries", return_value=[]):
+        description, prompt = await write_description(hass, hass_admin_user)
+    assert "Tags:" not in description and "Tags:" not in prompt
+
+
+async def test_description_caps_the_tag_list(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, enable_bluetooth, monkeypatch
+) -> None:
+    await setup_entry(hass, address=ADDRESS2)
+    monkeypatch.setattr(llm_api, "MAX_SUMMARY_TAGS", 1)
+    description, _ = await write_description(hass, hass_admin_user)
+    assert description.count("296x128") == 1
+    assert "1 more: call list_tags" in description
+
+
+async def test_description_survives_a_broken_tag(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    with patch.object(llm_api, "tag_info", side_effect=RuntimeError("boom")):
+        description, _ = await write_description(hass, hass_admin_user)
+    assert "Tags:" not in description
+
+
+# ── Image warnings ──────────────────────────────────────────────────────
+
+
+def data_url(size: tuple[int, int], color: Any = "red", noise: bool = False) -> str:
+    image = Image.new("RGB", size, color)
+    if noise:
+        for x in range(size[0]):
+            for y in range(size[1]):
+                image.putpixel((x, y), ((x * 7) % 256, (y * 5) % 256, (x + y) % 256))
+    buffer = BytesIO()
+    image.save(buffer, "PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+async def test_image_size_warning(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    result = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, image=data_url((256, 256)), dry_run=True
+    )
+    (warning,) = result["warnings"]
+    assert "256x256" in warning and "296x128" in warning
+    assert "fitted to 128x128" in warning
+    assert warning.endswith("Redraw at 296x128 using only black, white, red, yellow, saved as PNG.")
+
+
+async def test_image_color_warning(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    result = await call(
+        hass,
+        hass_admin_user,
+        "write_tag",
+        tag=ADDRESS,
+        image=data_url((296, 128), noise=True),
+        dry_run=True,
+    )
+    (warning,) = result["warnings"]
+    assert (
+        "not exactly black, white, red, yellow" in warning
+        and "snapped to the nearest palette" in warning
+    )
+    assert "Redraw at 296x128" in warning
+
+
+async def test_exact_image_has_no_warnings(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    result = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, image=data_url((296, 128)), dry_run=True
+    )
+    assert "warnings" not in result
+    rotated = await call(
+        hass,
+        hass_admin_user,
+        "write_tag",
+        tag=ADDRESS,
+        image=data_url((128, 296), "black"),
+        rotate=90,
+        dry_run=True,
+    )
+    assert "warnings" not in rotated
+
+
+async def test_https_image_is_not_inspected(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    with patch.object(llm_api, "Image") as pil:
+        result = await call(
+            hass,
+            hass_admin_user,
+            "write_tag",
+            tag=ADDRESS,
+            image="https://example.com/a.png",
+            dry_run=True,
+        )
+    pil.open.assert_not_called()
+    assert "warnings" not in result
+
+
+async def test_warnings_reach_in_progress_answers(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    result = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, image=data_url((10, 10)), wait=False
+    )
+    assert result["status"] == "in_progress" and "10x10" in result["warnings"][0]
+    await settle(hass, lambda: hass.data[_WRITES])
+
+
+async def test_dlimg_in_payload_is_inspected(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    def element(url: str, **extra: Any) -> dict[str, Any]:
+        return {"type": "dlimg", "x": 0, "y": 0, "url": url, **extra}
+
+    payload = [
+        {
+            "type": "group",
+            "elements": [element(data_url((50, 50), noise=True), xsize=40, ysize=20)],
+        },
+        element(data_url((8, 8)), xsize=8, ysize=8),  # exact size, flat palette color
+    ]
+    result = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=payload, dry_run=True
+    )
+    assert result["status"] == "preview"
+    # imagespec stretches by default, so there is no letterboxing to announce.
+    assert any("50x50" in w and "stretched to 40x20" in w for w in result["warnings"])
+    assert any("not exactly" in w and "Redraw at 40x20" in w for w in result["warnings"])
+    assert len(result["warnings"]) == 2
+
+
+def test_dlimg_mode_and_rotate_decide_the_size_warning() -> None:
+    url = data_url((50, 50))
+    palette = ["black", "white", "red"]
+
+    def warn(**kwargs: Any) -> list[str]:
+        return llm_api._inspect_data_image(url, palette, "white", (40, 20), **kwargs)
+
+    assert "fitted to 20x20" in warn(mode="fit")[0]
+    assert "fitted to 20x20" in warn(mode="contain")[0]
+    assert "scaled and cropped to 40x20" in warn(mode="fill")[0]
+    assert "stretched to 40x20" in warn(mode="stretch")[0]
+    # Rotating a quarter turn swaps the source size before resizing; other angles skip the check.
+    rotated = llm_api._inspect_data_image(
+        data_url((20, 40)), palette, "white", (40, 20), mode="fit", rotate=90
+    )
+    assert rotated == []
+    assert llm_api._inspect_data_image(url, palette, "white", (40, 20), rotate=45) == []
+
+
+async def test_float_dlimg_size_is_checked(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    payload = [
+        {
+            "type": "dlimg",
+            "x": 0,
+            "y": 0,
+            "url": data_url((50, 50)),
+            "xsize": 40.0,
+            "ysize": 20.0,
+            "mode": "fit",
+        }
+    ]
+    result = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=payload, dry_run=True
+    )
+    assert "fitted to 20x20" in result["warnings"][0]
+
+
+def test_unreadable_inline_image_never_fails_the_inspection() -> None:
+    warnings = llm_api._inspect_data_image("data:image/png;base64,AAAA", ["black"], "white", (1, 1))
+    assert warnings == []
+
+
+def test_jpeg_warning_says_it_cannot_keep_colors() -> None:
+    buffer = BytesIO()
+    image = Image.new("RGB", (64, 64), "white")
+    for x in range(64):
+        image.putpixel((x, x), (200, 30, 90))
+    image.save(buffer, "JPEG", quality=30)
+    url = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
+    (warning,) = llm_api._inspect_data_image(url, ["black", "white"], "white", (64, 64))
+    assert "JPEG cannot keep exact colors" in warning and warning.endswith("saved as PNG.")
