@@ -10,13 +10,14 @@ elsewhere, so it gets no local files and only public https images.
 from __future__ import annotations
 
 import asyncio
-from functools import partial
+from collections.abc import Awaitable, Callable
+from functools import partial, wraps
 from io import BytesIO
 import json
 import logging
 import re
 import time
-from typing import Any
+from typing import Any, Concatenate
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, TemplateError
@@ -63,6 +64,32 @@ _READ_ONLY_ANNOTATIONS = (
     if hasattr(llm, "ToolAnnotations")
     else None
 )
+
+# Home Assistant is deprecating tools that return a bare JSON object (it logs a
+# warning, and stops accepting them in 2027.11.0): a tool should return an
+# `llm.ToolResult`. That class does not exist in the older releases this integration
+# supports (2026.8 and up), so wrap only when it is there and return the plain dict
+# otherwise.
+# Failures stay HomeAssistantError exceptions, which every version understands.
+_ToolResult: Any = getattr(llm, "ToolResult", None)
+
+
+def _tool_result(data: JsonObjectType) -> Any:
+    """The tool's answer in the form this Home Assistant expects."""
+    return data if _ToolResult is None else _ToolResult(data=data)
+
+
+def _returns_tool_result[T: llm.Tool, **P](
+    call: Callable[Concatenate[T, P], Awaitable[JsonObjectType]],
+) -> Callable[Concatenate[T, P], Awaitable[Any]]:
+    """Wrap a tool's async_call, which builds a plain dict, into a ToolResult."""
+
+    @wraps(call)
+    async def wrapper(self: T, *args: P.args, **kwargs: P.kwargs) -> Any:
+        return _tool_result(await call(self, *args, **kwargs))
+
+    return wrapper
+
 
 API_ID = DOMAIN
 API_NAME = "BLE ESL"
@@ -374,6 +401,7 @@ class ListTagsTool(llm.Tool):
         }
     )
 
+    @_returns_tool_result
     async def async_call(
         self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext
     ) -> JsonObjectType:
@@ -494,6 +522,7 @@ class PayloadGuideTool(llm.Tool):
         {vol.Optional("element", description="Element type, for example text"): cv.string}
     )
 
+    @_returns_tool_result
     async def async_call(
         self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext
     ) -> JsonObjectType:
@@ -714,6 +743,7 @@ class WriteTagTool(llm.Tool):
         if tag_summary:
             self.description = f"{type(self).description}\n{tag_summary}"
 
+    @_returns_tool_result
     async def async_call(
         self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext
     ) -> JsonObjectType:
@@ -1601,6 +1631,7 @@ class DraftAutomationTool(llm.Tool):
         }
     )
 
+    @_returns_tool_result
     async def async_call(
         self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext
     ) -> JsonObjectType:
