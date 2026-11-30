@@ -1299,7 +1299,8 @@ async def test_validation_copy_preserves_colliding_keys(hass: HomeAssistant) -> 
             "{{ 1 * 2 }}": "first",
             "__unchecked_key_0__": "static",
             "{{ 3 * 4 }}": "last",
-        }
+        },
+        "actions": [{"data": {"payload": []}}],
     }
     safe, errors, warnings = await hass.async_add_executor_job(
         llm_api._validation_copy, env, automation, False
@@ -1307,6 +1308,41 @@ async def test_validation_copy_preserves_colliding_keys(hass: HomeAssistant) -> 
     assert not errors
     assert set(safe["variables"].values()) == {"first", "static", "last"}
     assert len(warnings) == 2
+
+
+async def test_validation_copy_payload_warnings(hass: HomeAssistant) -> None:
+    from homeassistant.helpers.template import Template
+
+    env = Template("", hass)._env
+    unsafe = "{{ 1 * 2 }}"
+    automation = {"actions": [{"data": {"payload": [{"type": "text", "value": unsafe}]}}]}
+    safe, errors, warnings = await hass.async_add_executor_job(
+        llm_api._validation_copy, env, automation, False
+    )
+    # The renderer already warns about payload templates; no second warning here.
+    assert not errors
+    assert not warnings
+    assert safe["actions"][0]["data"]["payload"][0]["value"] == "{{ 0 }}"
+
+    unknown = {"actions": [{"data": {"payload": [{"value": "{{ 1 | nope }}"}]}}]}
+    _, errors, warnings = await hass.async_add_executor_job(
+        llm_api._validation_copy, env, unknown, False
+    )
+    assert any("unknown filter `nope`" in error for error in errors)
+    assert not warnings
+
+
+async def test_validation_copy_skips_refused_payload(hass: HomeAssistant) -> None:
+    from homeassistant.helpers.template import Template
+
+    env = Template("", hass)._env
+    automation = {"actions": [{"data": {"payload": [{"value": "{{ 1 | nope }}{{ 1 * 2 }}"}]}}]}
+    safe, errors, warnings = await hass.async_add_executor_job(
+        llm_api._validation_copy, env, automation, True
+    )
+    assert not errors
+    assert not warnings
+    assert safe["actions"][0]["data"]["payload"] == []
 
 
 async def test_draft_nested_invalid_entity_id(hass, wolink_entry, hass_admin_user):

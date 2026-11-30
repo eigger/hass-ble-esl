@@ -1255,7 +1255,13 @@ def _validation_copy(
     warnings: list[str] = []
     errors: list[str] = []
 
-    def neutralize(value: Any, path: str) -> Any:
+    payload = automation["actions"][-1]["data"]["payload"]
+
+    def neutralize(value: Any, path: str, in_payload: bool = False) -> Any:
+        if value is payload:
+            if drop_payload:
+                return []  # Replaced anyway; nothing in it is worth reporting.
+            in_payload = True
         if isinstance(value, str) and template_syntax(value):
             tree = None
             if len(value) <= MAX_PARSED_CHARS:
@@ -1267,42 +1273,42 @@ def _validation_copy(
             if reasons:
                 # Parsing is safe; compiling could evaluate constant expressions. Check
                 # filter and test names without compiling or evaluating the expression.
-                if len(value) <= MAX_PARSED_CHARS:
-                    try:
-                        for node in tree.find_all((jinja_nodes.Filter, jinja_nodes.Test)):
-                            registry = (
-                                env.filters if isinstance(node, jinja_nodes.Filter) else env.tests
-                            )
-                            if node.name not in registry:
-                                kind = "filter" if isinstance(node, jinja_nodes.Filter) else "test"
-                                errors.append(f"{path}: unknown {kind} `{node.name}`")
-                    except TemplateSyntaxError as err:
-                        errors.append(f"{path}: template syntax error: {err}")
-                warnings.append(
-                    f"{path}: original template was not checked by Home Assistant "
-                    f"validation ({', '.join(reasons)}); review it"
-                )
+                if tree is not None:
+                    for node in tree.find_all((jinja_nodes.Filter, jinja_nodes.Test)):
+                        registry = (
+                            env.filters if isinstance(node, jinja_nodes.Filter) else env.tests
+                        )
+                        if node.name not in registry:
+                            kind = "filter" if isinstance(node, jinja_nodes.Filter) else "test"
+                            errors.append(f"{path}: unknown {kind} `{node.name}`")
+                if not in_payload:  # The renderer already warns about payload templates.
+                    warnings.append(
+                        f"{path}: original template was not checked by Home Assistant "
+                        f"validation ({', '.join(reasons)}); review it"
+                    )
                 return "{{ 0 }}"
             return value
         if isinstance(value, list):
-            return [neutralize(item, f"{path}[{index}]") for index, item in enumerate(value)]
+            return [
+                neutralize(item, f"{path}[{index}]", in_payload) for index, item in enumerate(value)
+            ]
         if isinstance(value, dict):
             result: dict[Any, Any] = {}
             reserved = set(value)
             for index, (key, item) in enumerate(value.items()):
-                checked = neutralize(key, f"{path}.[key {key!r}]") if isinstance(key, str) else key
+                key_path = f"{path}.[key {key!r}]" if path else f"[key {key!r}]"
+                checked = neutralize(key, key_path, in_payload) if isinstance(key, str) else key
                 if checked != key:
                     checked = f"__unchecked_key_{index}__"
                     while checked in reserved or checked in result:
                         checked += "_"
-                result[checked] = neutralize(item, f"{path}.{key}" if path else str(key))
+                result[checked] = neutralize(
+                    item, f"{path}.{key}" if path else str(key), in_payload
+                )
             return result
         return value
 
-    copy = neutralize(automation, "")
-    if drop_payload:
-        copy["actions"][-1]["data"]["payload"] = []
-    return copy, errors, warnings
+    return neutralize(automation, ""), errors, warnings
 
 
 def _template_policy(value: Any, path: str = "payload") -> list[str]:
@@ -1545,6 +1551,29 @@ def _missing_entities(hass: HomeAssistant, value: Any, path: str) -> list[str]:
     return found
 
 
+def _scalar_entity_ids(value: Any, path: str) -> list[str]:
+    """Errors for state triggers or conditions whose entity_id is a number or boolean."""
+    if isinstance(value, list):
+        return [
+            p
+            for index, item in enumerate(value)
+            for p in _scalar_entity_ids(item, f"{path}[{index}]")
+        ]
+    if isinstance(value, dict):
+        paths: list[str] = []
+        kind = value.get("trigger", value.get("platform", value.get("condition")))
+        if kind in ("state", "numeric_state") and isinstance(
+            value.get("entity_id"), (int, float, bool)
+        ):
+            paths.append(f"{path}.entity_id: invalid entity ID value")
+        if "conditions" in value:
+            paths.extend(_scalar_entity_ids(value["conditions"], f"{path}.conditions"))
+        if "triggers" in value:
+            paths.extend(_scalar_entity_ids(value["triggers"], f"{path}.triggers"))
+        return paths
+    return []
+
+
 def _build_draft(
     raw_payload: list[dict[str, Any]],
     rendered: list[dict[str, Any]],
@@ -1763,30 +1792,8 @@ class DraftAutomationTool(llm.Tool):
         warnings += validation_warnings
         if problem := await _validate_automation(hass, safe):
             errors.append(f"Home Assistant rejects the automation: {problem}")
-
-            def scalar_entity_paths(value: Any, path: str) -> list[str]:
-                if isinstance(value, list):
-                    return [
-                        p
-                        for index, item in enumerate(value)
-                        for p in scalar_entity_paths(item, f"{path}[{index}]")
-                    ]
-                if isinstance(value, dict):
-                    paths: list[str] = []
-                    kind = value.get("trigger", value.get("platform", value.get("condition")))
-                    if kind in ("state", "numeric_state") and isinstance(
-                        value.get("entity_id"), (int, float, bool)
-                    ):
-                        paths.append(f"{path}.entity_id: invalid entity ID value")
-                    if "conditions" in value:
-                        paths.extend(scalar_entity_paths(value["conditions"], f"{path}.conditions"))
-                    if "triggers" in value:
-                        paths.extend(scalar_entity_paths(value["triggers"], f"{path}.triggers"))
-                    return paths
-                return []
-
-            errors += scalar_entity_paths(triggers, "triggers")
-            errors += scalar_entity_paths(conditions, "conditions")
+            errors += _scalar_entity_ids(triggers, "triggers")
+            errors += _scalar_entity_ids(conditions, "conditions")
 
         result: dict[str, Any] = {
             "status": "invalid" if errors else "ok",
@@ -1813,9 +1820,7 @@ class DraftAutomationTool(llm.Tool):
         if warnings:
             result["warnings"] = warnings[:20]
             if len(warnings) > 20:
-                result["warnings"].append(
-                    f"{len(warnings) - 20} more warnings omitted; validation was incomplete"
-                )
+                result["warnings"].append("... more warnings omitted")
         result["note"] = (
             "Nothing was saved. The saved automation runs in trusted mode, so a person should "
             "read automation_yaml, then create it in Home Assistant (Settings > Automations & "

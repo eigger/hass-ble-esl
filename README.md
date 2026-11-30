@@ -102,7 +102,14 @@ The integration registers an LLM API named **BLE ESL**. Add Home Assistant's [Mo
 
 **Dedicated endpoint `/api/mcp/ble_esl` (recommended).** Available from Home Assistant 2026.8.0, the minimum supported version. Register it as a separate MCP server. Home Assistant restricts it to administrators and exposes tool names without a prefix.
 
-**Shared endpoint `/api/mcp`.** From Home Assistant 2026.10, the integration's options let you select exposed APIs and require administrators. New entries expose all APIs and require administrators by default. Existing entries retain their API selections. On 2026.8–2026.9, select BLE ESL when adding the integration. To change the selection on those versions, delete and re-add the entry. Before 2026.11, names are prefixed when multiple APIs are exposed (for example `ble-esl__write_tag`). From 2026.11, names are namespaced only when they collide, and a read-only option is available for the shared endpoint. Depending on the settings, administrator access may be required or write tools may be omitted. BLE ESL tools themselves also require an administrator.
+**Shared endpoint `/api/mcp`.** Behaviour depends on your Home Assistant version:
+
+- **2026.8–2026.9:** select BLE ESL when adding the integration. To change the selection, delete and re-add the entry.
+- **From 2026.10:** the integration's options let you select exposed APIs and require administrators. New entries expose all APIs and require administrators by default. Existing entries retain their API selections.
+- **Before 2026.11:** names are prefixed when multiple APIs are exposed (for example `ble-esl__write_tag`).
+- **From 2026.11:** names are namespaced only when they collide, and a read-only option is available for the shared endpoint.
+
+Depending on the settings, administrator access may be required or write tools may be omitted. BLE ESL tools themselves also require an administrator.
 
 For both, use the full URL of your Home Assistant (for example `https://ha.example.com/api/mcp/ble_esl`) and sign in as an **administrator**: either an MCP client that supports the MCP authorization spec opens the Home Assistant login page (Home Assistant serves `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource`), or you send a long-lived access token as `Authorization: Bearer <token>`. A client hosted in the cloud needs your Home Assistant to be reachable from the internet.
 
