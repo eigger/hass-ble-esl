@@ -19,6 +19,7 @@ from homeassistant.helpers import (
     label_registry as lr,
     llm,
 )
+from jinja2 import Environment
 from PIL import Image
 import pytest
 import voluptuous as vol
@@ -177,6 +178,9 @@ async def test_api_registered_with_serializable_tools(hass: HomeAssistant, wolin
     assert draft["required"] == ["tag", "payload"]
     assert draft["properties"]["triggers"]["type"] == "array"
     assert list(draft["properties"]["mode"]["enum"]) == ["write", "guarded"]
+    for schema in (write, draft):
+        for field in ("mode", "rotate", "background"):
+            assert isinstance(schema["properties"][field]["enum"], list)
 
 
 async def test_tools_name_their_integration(
@@ -1107,11 +1111,14 @@ async def test_draft_automation_does_not_evaluate_risky_templates(
 
     task = hass.async_create_background_task(ticker(), "ticker")
     try:
-        # Compiling folds constants (it can run for minutes): nothing may reach it.
-        with patch(
-            "jinja2.environment.Environment.compile",
-            side_effect=AssertionError("the template was compiled"),
-        ):
+        # Compiling the original folds constants; only the inert placeholder may reach it.
+        compile_original = Environment.compile
+
+        def guarded_compile(env, source, *args, **kwargs):
+            assert source != template
+            return compile_original(env, source, *args, **kwargs)
+
+        with patch.object(Environment, "compile", guarded_compile):
             result = await draft(
                 hass, hass_admin_user, payload=temp_payload(template), triggers=[TRIGGER]
             )
@@ -1256,3 +1263,121 @@ async def test_draft_automation_default_does_not_hide_undefined_names(
     result = await draft(hass, hass_admin_user, payload=temp_payload(template), triggers=[TRIGGER])
     assert result["status"] == "invalid"
     assert any("foo" in e for e in result["errors"])
+
+
+async def test_draft_reports_unsafe_condition_template(hass, wolink_entry, hass_admin_user):
+    result = await draft(
+        hass,
+        hass_admin_user,
+        conditions=[
+            {
+                "condition": "template",
+                "value_template": "{{ states('sensor.temp') | nonexistent_filter }}",
+            }
+        ],
+    )
+    assert result["status"] == "invalid"
+    assert any(
+        "conditions[0].value_template" in error and "nonexistent_filter" in error
+        for error in result["errors"]
+    )
+    assert any("conditions[0].value_template" in warning for warning in result["warnings"])
+
+
+async def test_draft_overflow_counts(hass, wolink_entry, hass_admin_user):
+    triggers = [{"trigger": "state", "entity_id": f"sensor.missing_{index}"} for index in range(25)]
+    result = await draft(hass, hass_admin_user, triggers=triggers)
+    assert len(result["warnings"]) == 21
+    assert result["warnings"][-1] == "6 more warnings omitted"
+
+    bad = [{"trigger": "state", "entity_id": index} for index in range(25)]
+    result = await draft(hass, hass_admin_user, triggers=bad)
+    assert len(result["errors"]) == 21
+    assert result["errors"][-1] == "6 more errors omitted"
+
+
+async def test_draft_invalid_scalar_entity_id(hass, wolink_entry, hass_admin_user):
+    result = await draft(hass, hass_admin_user, triggers=[{"trigger": "state", "entity_id": 123}])
+    assert result["status"] == "invalid"
+    assert any("entity_id" in error for error in result["errors"])
+
+
+async def test_validation_copy_preserves_colliding_keys(hass: HomeAssistant) -> None:
+    from homeassistant.helpers.template import Template
+
+    env = Template("", hass)._env
+    automation = {
+        "variables": {
+            "{{ 1 * 2 }}": "first",
+            "__unchecked_key_0__": "static",
+            "{{ 3 * 4 }}": "last",
+        },
+        "actions": [{"data": {"payload": []}}],
+    }
+    safe, errors, warnings = await hass.async_add_executor_job(
+        llm_api._validation_copy, env, automation, False
+    )
+    assert not errors
+    assert set(safe["variables"].values()) == {"first", "static", "last"}
+    assert len(warnings) == 2
+
+
+async def test_validation_copy_payload_warnings(hass: HomeAssistant) -> None:
+    from homeassistant.helpers.template import Template
+
+    env = Template("", hass)._env
+    unsafe = "{{ 1 * 2 }}"
+    automation = {"actions": [{"data": {"payload": [{"type": "text", "value": unsafe}]}}]}
+    safe, errors, warnings = await hass.async_add_executor_job(
+        llm_api._validation_copy, env, automation, False
+    )
+    # The renderer already warns about payload templates; no second warning here.
+    assert not errors
+    assert not warnings
+    assert safe["actions"][0]["data"]["payload"][0]["value"] == "{{ 0 }}"
+
+    unknown = {"actions": [{"data": {"payload": [{"value": "{{ 1 | nope }}"}]}}]}
+    _, errors, warnings = await hass.async_add_executor_job(
+        llm_api._validation_copy, env, unknown, False
+    )
+    assert any("unknown filter `nope`" in error for error in errors)
+    assert not warnings
+
+
+async def test_validation_copy_skips_refused_payload(hass: HomeAssistant) -> None:
+    from homeassistant.helpers.template import Template
+
+    env = Template("", hass)._env
+    automation = {"actions": [{"data": {"payload": [{"value": "{{ 1 | nope }}{{ 1 * 2 }}"}]}}]}
+    safe, errors, warnings = await hass.async_add_executor_job(
+        llm_api._validation_copy, env, automation, True
+    )
+    assert not errors
+    assert not warnings
+    assert safe["actions"][0]["data"]["payload"] == []
+
+
+async def test_draft_nested_invalid_entity_id(hass, wolink_entry, hass_admin_user):
+    result = await draft(
+        hass,
+        hass_admin_user,
+        triggers=[TRIGGER],
+        conditions=[
+            {
+                "condition": "and",
+                "conditions": [{"condition": "state", "entity_id": 123, "state": "on"}],
+            }
+        ],
+    )
+    assert result["status"] == "invalid"
+    assert any("conditions[0].conditions[0].entity_id" in error for error in result["errors"])
+
+
+async def test_draft_unsafe_trigger_duration_is_neutralized(hass, wolink_entry, hass_admin_user):
+    result = await draft(
+        hass,
+        hass_admin_user,
+        triggers=[{"trigger": "state", "entity_id": "sensor.temp", "for": "{{ 60 * 2 }}"}],
+    )
+    assert result["status"] == "ok", result["errors"]
+    assert any("triggers[0].for" in warning for warning in result["warnings"])

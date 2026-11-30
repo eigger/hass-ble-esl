@@ -98,11 +98,18 @@ The tag refreshes in a few seconds. To preview the layout without sending it, ad
 
 ## AI agents (MCP)
 
-The integration registers an LLM API named **BLE ESL**, so an AI agent connected through Home Assistant's [Model Context Protocol Server](https://www.home-assistant.io/integrations/mcp_server/) can find your tags and draw on them. Connect it in one of two ways; **A** works on every Home Assistant release this integration supports, **B** needs a newer one.
+The integration registers an LLM API named **BLE ESL**. Add Home Assistant's [Model Context Protocol](https://www.home-assistant.io/integrations/mcp_server/) integration (called **Model Context Protocol Server** through 2026.10), then connect using one of these endpoints.
 
-**A. Shared endpoint `/api/mcp`.** In **Settings → Devices & services**, add **Model Context Protocol Server** and select both **Assist** and **BLE ESL** (the selection is multiple choice). The integration has no options flow and allows a single entry, so if it is already added, delete it and add it again to change the selection. The tools then carry a prefix (for example `ble-esl__write_tag`). This endpoint does not itself require an administrator; the BLE ESL tools check it and refuse everyone else.
+**Dedicated endpoint `/api/mcp/ble_esl` (recommended).** Available from Home Assistant 2026.8.0, the minimum supported version. Register it as a separate MCP server. Home Assistant restricts it to administrators and exposes tool names without a prefix.
 
-**B. Dedicated endpoint `/api/mcp/ble_esl`.** Available from Home Assistant 2026.8, the minimum this integration supports. It needs the Model Context Protocol Server integration to be added, but no selection, and Home Assistant restricts it to administrators. Register it in your client as a separate MCP server, with the tool names unprefixed.
+**Shared endpoint `/api/mcp`.** Behavior depends on your Home Assistant version:
+
+- **2026.8–2026.9:** select BLE ESL when adding the integration. To change the selection, delete and re-add the entry.
+- **From 2026.10:** the integration's options let you select exposed APIs and require administrators. New entries expose all APIs and require administrators by default. Existing entries retain their API selections.
+- **Before 2026.11:** names are prefixed when multiple APIs are exposed (for example `ble-esl__write_tag`).
+- **From 2026.11:** names are namespaced only when they collide, and a read-only option is available for the shared endpoint.
+
+Depending on the settings, administrator access may be required or write tools may be omitted. BLE ESL tools themselves also require an administrator.
 
 For both, use the full URL of your Home Assistant (for example `https://ha.example.com/api/mcp/ble_esl`) and sign in as an **administrator**: either an MCP client that supports the MCP authorization spec opens the Home Assistant login page (Home Assistant serves `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource`), or you send a long-lived access token as `Authorization: Bearer <token>`. A client hosted in the cloud needs your Home Assistant to be reachable from the internet.
 

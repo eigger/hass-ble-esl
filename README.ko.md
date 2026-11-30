@@ -98,11 +98,18 @@ data:
 
 ## AI 에이전트 (MCP)
 
-이 통합은 **BLE ESL**이라는 LLM API를 등록합니다. 그래서 Home Assistant의 [Model Context Protocol Server](https://www.home-assistant.io/integrations/mcp_server/)로 연결한 AI 에이전트가 태그를 찾고 그림을 그릴 수 있습니다. 연결 방법은 두 가지이며, **A**는 이 통합이 지원하는 모든 Home Assistant 버전에서, **B**는 더 새로운 버전에서만 동작합니다.
+이 통합은 **BLE ESL** LLM API를 등록합니다. [Model Context Protocol](https://www.home-assistant.io/integrations/mcp_server/) 통합(2026.10까지는 **Model Context Protocol Server**)을 추가한 뒤 다음 엔드포인트 중 하나로 연결하세요.
 
-**A. 공용 엔드포인트 `/api/mcp`.** **설정 → 기기 및 서비스**에서 **Model Context Protocol Server**를 추가하고 **Assist**와 **BLE ESL**을 모두 선택합니다(다중 선택). 이 통합에는 옵션 화면이 없고 항목을 하나만 만들 수 있으므로, 이미 추가했다면 삭제한 뒤 다시 추가해야 선택을 바꿀 수 있습니다. 도구 이름에는 접두어가 붙습니다(예: `ble-esl__write_tag`). 이 엔드포인트 자체는 관리자를 요구하지 않지만, BLE ESL 도구가 관리자인지 확인하고 다른 사용자는 거부합니다.
+**전용 엔드포인트 `/api/mcp/ble_esl` (권장).** 지원 최소 버전인 Home Assistant 2026.8.0부터 사용할 수 있습니다. 별도의 MCP 서버로 등록하며, 도구 이름에 접두어가 붙지 않고 관리자만 사용할 수 있습니다.
 
-**B. 전용 엔드포인트 `/api/mcp/ble_esl`.** 이 통합이 지원하는 최소 버전인 Home Assistant 2026.8부터 사용할 수 있습니다. Model Context Protocol Server 통합이 추가되어 있어야 하지만 선택은 필요 없으며, Home Assistant가 관리자만 허용합니다. 클라이언트에 별도의 MCP 서버로 등록하세요. 도구 이름에 접두어가 붙지 않습니다.
+**공용 엔드포인트 `/api/mcp`.** Home Assistant 버전에 따라 동작이 다릅니다.
+
+- **2026.8–2026.9:** 통합을 추가할 때 BLE ESL을 선택합니다. 선택을 바꾸려면 항목을 삭제한 뒤 다시 추가하세요.
+- **2026.10부터:** 통합 옵션에서 노출할 API와 관리자 요구 여부를 바꿀 수 있습니다. 새 항목은 기본적으로 모든 API를 노출하고 관리자만 허용합니다. 기존 항목은 API 선택을 유지합니다.
+- **2026.11 이전:** 여러 API를 노출할 때 접두어가 붙습니다(예: `ble-esl__write_tag`).
+- **2026.11부터:** 도구 이름이 충돌할 때만 네임스페이스가 붙으며 공용 엔드포인트에 읽기 전용 설정도 사용할 수 있습니다.
+
+설정에 따라 관리자 접근이 필요하거나 쓰기 도구가 제외될 수 있습니다. BLE ESL 도구 자체도 관리자를 요구합니다.
 
 두 방법 모두 Home Assistant의 전체 URL(예: `https://ha.example.com/api/mcp/ble_esl`)을 쓰고 **관리자**로 로그인해야 합니다. MCP 인증 규격을 지원하는 클라이언트는 Home Assistant 로그인 페이지를 열고(Home Assistant가 `/.well-known/oauth-authorization-server`와 `/.well-known/oauth-protected-resource`를 제공합니다), 그렇지 않으면 장기 액세스 토큰을 `Authorization: Bearer <토큰>`으로 보냅니다. 클라우드에서 동작하는 클라이언트는 Home Assistant에 인터넷으로 접속할 수 있어야 합니다.
 

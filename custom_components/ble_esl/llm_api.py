@@ -726,11 +726,11 @@ class WriteTagTool(llm.Tool):
                 "rotate",
                 default=0,
                 description="Degrees 0/90/180/270; 90 and 270 swap the canvas width and height",
-            ): vol.All(vol.Coerce(int), vol.In((0, 90, 180, 270))),
-            vol.Optional("background", default="white"): vol.In(BACKGROUNDS),
+            ): vol.All(vol.Coerce(int), vol.In([0, 90, 180, 270])),
+            vol.Optional("background", default="white"): vol.In(list(BACKGROUNDS)),
             vol.Optional(
                 "mode", default="write", description="write or guarded (see description)"
-            ): vol.In(("write", "guarded")),
+            ): vol.In(["write", "guarded"]),
             vol.Optional("dry_run", default=False): cv.boolean,
             vol.Optional(
                 "wait", default=True, description="Wait for the transfer to finish"
@@ -1157,7 +1157,10 @@ def _short_text(node: Any) -> bool:
 
 
 def _unsupported(
-    env: Any, text: str, known: frozenset[str] | set[str] = frozenset()
+    env: Any,
+    text: str,
+    known: frozenset[str] | set[str] = frozenset(),
+    tree: Any = None,
 ) -> tuple[list[str], list[str]]:
     """(unknown names, what draft_automation does not evaluate) of a template (parse only).
 
@@ -1175,7 +1178,8 @@ def _unsupported(
     if len(text) > MAX_PARSED_CHARS:
         return [], [f"a template of over {MAX_PARSED_CHARS} characters (too long to check)"]
     try:
-        tree = env.parse(text)
+        if tree is None:
+            tree = env.parse(text)
     except TemplateSyntaxError:
         return [], []
     found: list[str] = []
@@ -1244,27 +1248,67 @@ def _unsupported(
     return unknown, found
 
 
-def _neutralize(env: Any, value: Any) -> Any:
-    """A copy of `value` where templates that are not evaluated are replaced by a plain word.
+def _validation_copy(
+    env: Any, automation: dict[str, Any], drop_payload: bool
+) -> tuple[dict[str, Any], list[str], list[str]]:
+    """Replace unsafe expressions before HA validation and report every replacement."""
+    warnings: list[str] = []
+    errors: list[str] = []
 
-    Home Assistant compiles every template while it validates an automation; this keeps
-    the ones that were not allowlisted away from it. Blocking (parses): executor.
-    """
-    if isinstance(value, str):
-        return "unchecked" if template_syntax(value) and _unsupported(env, value)[1] else value
-    if isinstance(value, list):
-        return [_neutralize(env, item) for item in value]
-    if isinstance(value, dict):
-        return {key: _neutralize(env, item) for key, item in value.items()}
-    return value
+    payload = automation["actions"][-1]["data"]["payload"]
 
+    def neutralize(value: Any, path: str, in_payload: bool = False) -> Any:
+        if value is payload:
+            if drop_payload:
+                return []  # Replaced anyway; nothing in it is worth reporting.
+            in_payload = True
+        if isinstance(value, str) and template_syntax(value):
+            tree = None
+            if len(value) <= MAX_PARSED_CHARS:
+                try:
+                    tree = env.parse(value)
+                except TemplateSyntaxError:
+                    return value  # Home Assistant reports syntax errors.
+            _, reasons = _unsupported(env, value, tree=tree)
+            if reasons:
+                # Parsing is safe; compiling could evaluate constant expressions. Check
+                # filter and test names without compiling or evaluating the expression.
+                if tree is not None:
+                    for node in tree.find_all((jinja_nodes.Filter, jinja_nodes.Test)):
+                        registry = (
+                            env.filters if isinstance(node, jinja_nodes.Filter) else env.tests
+                        )
+                        if node.name not in registry:
+                            kind = "filter" if isinstance(node, jinja_nodes.Filter) else "test"
+                            errors.append(f"{path}: unknown {kind} `{node.name}`")
+                if not in_payload:  # The renderer already warns about payload templates.
+                    warnings.append(
+                        f"{path}: original template was not checked by Home Assistant "
+                        f"validation ({', '.join(reasons)}); review it"
+                    )
+                return "{{ 0 }}"
+            return value
+        if isinstance(value, list):
+            return [
+                neutralize(item, f"{path}[{index}]", in_payload) for index, item in enumerate(value)
+            ]
+        if isinstance(value, dict):
+            result: dict[Any, Any] = {}
+            reserved = set(value)
+            for index, (key, item) in enumerate(value.items()):
+                key_path = f"{path}.[key {key!r}]" if path else f"[key {key!r}]"
+                checked = neutralize(key, key_path, in_payload) if isinstance(key, str) else key
+                if checked != key:
+                    checked = f"__unchecked_key_{index}__"
+                    while checked in reserved or checked in result:
+                        checked += "_"
+                result[checked] = neutralize(
+                    item, f"{path}.{key}" if path else str(key), in_payload
+                )
+            return result
+        return value
 
-def _validation_copy(env: Any, automation: dict[str, Any], drop_payload: bool) -> dict[str, Any]:
-    """The automation as Home Assistant may safely validate it (never compiles risky text)."""
-    copy = _neutralize(env, automation)
-    if drop_payload:
-        copy["actions"][-1]["data"]["payload"] = []
-    return copy
+    return neutralize(automation, ""), errors, warnings
 
 
 def _template_policy(value: Any, path: str = "payload") -> list[str]:
@@ -1492,7 +1536,9 @@ def _missing_entities(hass: HomeAssistant, value: Any, path: str) -> list[str]:
         for key, item in value.items():
             here = f"{path}.{key}"
             if key == "entity_id":
-                for entity_id in [item] if isinstance(item, str) else (item or []):
+                for entity_id in (
+                    [item] if isinstance(item, str) else (item if isinstance(item, list) else [])
+                ):
                     if (
                         isinstance(entity_id, str)
                         and _ENTITY_ID.match(entity_id)
@@ -1503,6 +1549,29 @@ def _missing_entities(hass: HomeAssistant, value: Any, path: str) -> list[str]:
             else:
                 found += _missing_entities(hass, item, here)
     return found
+
+
+def _scalar_entity_ids(value: Any, path: str) -> list[str]:
+    """Errors for state triggers or conditions whose entity_id is a number or boolean."""
+    if isinstance(value, list):
+        return [
+            p
+            for index, item in enumerate(value)
+            for p in _scalar_entity_ids(item, f"{path}[{index}]")
+        ]
+    if isinstance(value, dict):
+        paths: list[str] = []
+        kind = value.get("trigger", value.get("platform", value.get("condition")))
+        if kind in ("state", "numeric_state") and isinstance(
+            value.get("entity_id"), (int, float, bool)
+        ):
+            paths.append(f"{path}.entity_id: invalid entity ID value")
+        if "conditions" in value:
+            paths.extend(_scalar_entity_ids(value["conditions"], f"{path}.conditions"))
+        if "triggers" in value:
+            paths.extend(_scalar_entity_ids(value["triggers"], f"{path}.triggers"))
+        return paths
+    return []
 
 
 def _build_draft(
@@ -1616,13 +1685,13 @@ class DraftAutomationTool(llm.Tool):
             vol.Optional("description", description="Description of the automation"): cv.string,
             vol.Optional(
                 "mode", default="write", description="write or guarded: which action it calls"
-            ): vol.In(("write", "guarded")),
+            ): vol.In(["write", "guarded"]),
             vol.Optional(
                 "rotate",
                 default=0,
                 description="Degrees 0/90/180/270; 90 and 270 swap the canvas width and height",
-            ): vol.All(vol.Coerce(int), vol.In((0, 90, 180, 270))),
-            vol.Optional("background", default="white"): vol.In(BACKGROUNDS),
+            ): vol.All(vol.Coerce(int), vol.In([0, 90, 180, 270])),
+            vol.Optional("background", default="white"): vol.In(list(BACKGROUNDS)),
             vol.Optional(
                 "preview",
                 default=False,
@@ -1716,9 +1785,15 @@ class DraftAutomationTool(llm.Tool):
                 "No triggers: the automation never runs by itself. Pass `triggers`, or a person "
                 "has to add them in Home Assistant."
             )
-        safe = await hass.async_add_executor_job(_validation_copy, env, automation, refused)
+        safe, validation_errors, validation_warnings = await hass.async_add_executor_job(
+            _validation_copy, env, automation, refused
+        )
+        errors += validation_errors
+        warnings += validation_warnings
         if problem := await _validate_automation(hass, safe):
             errors.append(f"Home Assistant rejects the automation: {problem}")
+            errors += _scalar_entity_ids(triggers, "triggers")
+            errors += _scalar_entity_ids(conditions, "conditions")
 
         result: dict[str, Any] = {
             "status": "invalid" if errors else "ok",
@@ -1740,8 +1815,12 @@ class DraftAutomationTool(llm.Tool):
                 warnings += await self._preview(hass, entry, rendered, args, result)
 
         result["errors"] = errors[:20]
+        if len(errors) > 20:
+            result["errors"].append(f"{len(errors) - 20} more errors omitted")
         if warnings:
             result["warnings"] = warnings[:20]
+            if len(warnings) > 20:
+                result["warnings"].append(f"{len(warnings) - 20} more warnings omitted")
         result["note"] = (
             "Nothing was saved. The saved automation runs in trusted mode, so a person should "
             "read automation_yaml, then create it in Home Assistant (Settings > Automations & "
