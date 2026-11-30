@@ -1,6 +1,5 @@
 """The designer's display as YAML for a ``ble_esl.write`` automation."""
 
-from functools import partial
 import math
 
 from imagespec import validate as validate_payload
@@ -18,6 +17,18 @@ class _PlainDumper(Yaml11SafeDumper):
     def increase_indent(self, flow=False, indentless=False):
         # Indent list items under their key, as in Home Assistant's own YAML.
         return super().increase_indent(flow, False)
+
+
+def dump_yaml(value):
+    """``value`` as YAML in Home Assistant's style (indented lists, no anchors)."""
+    return yaml.dump(
+        value,
+        Dumper=_PlainDumper,
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+        width=10**6,
+    )
 
 
 def _json_value_errors(value, path="payload"):
@@ -87,14 +98,7 @@ def export_yaml(
     automation then renders them each time it runs, instead of freezing today's
     values.
     """
-    dump = partial(
-        yaml.dump,
-        Dumper=_PlainDumper,
-        sort_keys=False,
-        allow_unicode=True,
-        default_flow_style=False,
-        width=10**6,
-    )
+    dump = dump_yaml
     payload = plain(payload)
     live = None if live is None else plain(live)
     service = {
