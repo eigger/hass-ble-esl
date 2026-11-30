@@ -1284,6 +1284,18 @@ async def test_draft_reports_unsafe_condition_template(hass, wolink_entry, hass_
     assert any("conditions[0].value_template" in warning for warning in result["warnings"])
 
 
+async def test_draft_overflow_counts(hass, wolink_entry, hass_admin_user):
+    triggers = [{"trigger": "state", "entity_id": f"sensor.missing_{index}"} for index in range(25)]
+    result = await draft(hass, hass_admin_user, triggers=triggers)
+    assert len(result["warnings"]) == 21
+    assert result["warnings"][-1] == "6 more warnings omitted"
+
+    bad = [{"trigger": "state", "entity_id": index} for index in range(25)]
+    result = await draft(hass, hass_admin_user, triggers=bad)
+    assert len(result["errors"]) == 21
+    assert result["errors"][-1] == "6 more errors omitted"
+
+
 async def test_draft_invalid_scalar_entity_id(hass, wolink_entry, hass_admin_user):
     result = await draft(hass, hass_admin_user, triggers=[{"trigger": "state", "entity_id": 123}])
     assert result["status"] == "invalid"

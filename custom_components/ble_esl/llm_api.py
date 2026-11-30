@@ -1820,7 +1820,7 @@ class DraftAutomationTool(llm.Tool):
         if warnings:
             result["warnings"] = warnings[:20]
             if len(warnings) > 20:
-                result["warnings"].append("... more warnings omitted")
+                result["warnings"].append(f"{len(warnings) - 20} more warnings omitted")
         result["note"] = (
             "Nothing was saved. The saved automation runs in trusted mode, so a person should "
             "read automation_yaml, then create it in Home Assistant (Settings > Automations & "

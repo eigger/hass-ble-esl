@@ -102,7 +102,7 @@ The integration registers an LLM API named **BLE ESL**. Add Home Assistant's [Mo
 
 **Dedicated endpoint `/api/mcp/ble_esl` (recommended).** Available from Home Assistant 2026.8.0, the minimum supported version. Register it as a separate MCP server. Home Assistant restricts it to administrators and exposes tool names without a prefix.
 
-**Shared endpoint `/api/mcp`.** Behaviour depends on your Home Assistant version:
+**Shared endpoint `/api/mcp`.** Behavior depends on your Home Assistant version:
 
 - **2026.8–2026.9:** select BLE ESL when adding the integration. To change the selection, delete and re-add the entry.
 - **From 2026.10:** the integration's options let you select exposed APIs and require administrators. New entries expose all APIs and require administrators by default. Existing entries retain their API selections.
