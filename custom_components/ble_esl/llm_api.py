@@ -1,8 +1,8 @@
 """LLM API: lets an AI agent (for example through Home Assistant's MCP Server) list
 the BLE ESL tags and draw on them.
 
-The tools do the work through the same guarded write path as the
-`ble_esl.write_guarded` action, in an untrusted rendering mode (see
+The tools do the work through the same write paths as the `ble_esl.write`
+(default) and `ble_esl.write_guarded` actions, in an untrusted rendering mode (see
 safe_images): the agent's content may have been steered by text it read
 elsewhere, so it gets no local files and only public https images.
 """
@@ -643,9 +643,9 @@ class WriteTagTool(llm.Tool):
         "and snapped to the nearest palette color. A dlimg in a payload follows the same rule "
         "for its xsize x ysize. "
         "`dry_run` only renders. "
-        "`mode` guarded (default, like ble_esl.write_guarded) skips the send when the tag's Write "
-        "Lock is on or, when the tag's Prevent Duplicate Send option is on, the image is unchanged; "
-        "`write` (like ble_esl.write) always sends. "
+        "`mode` write (default, like ble_esl.write) always sends; `guarded` (like "
+        "ble_esl.write_guarded) skips the send when the tag's Write Lock is on or, when the tag's "
+        "Prevent Duplicate Send option is on, the image is unchanged. "
         f"One write per tag per {int(MIN_WRITE_INTERVAL_S)} s. Statuses: written, failed, "
         "duplicate, locked, dropped, preview, in_progress (the write continues; check list_tags). "
         "Read the result's `warnings`: they say how to redraw."
@@ -675,8 +675,8 @@ class WriteTagTool(llm.Tool):
             ): vol.All(vol.Coerce(int), vol.In((0, 90, 180, 270))),
             vol.Optional("background", default="white"): vol.In(BACKGROUNDS),
             vol.Optional(
-                "mode", default="guarded", description="guarded or write (see description)"
-            ): vol.In(("guarded", "write")),
+                "mode", default="write", description="write or guarded (see description)"
+            ): vol.In(("write", "guarded")),
             vol.Optional("dry_run", default=False): cv.boolean,
             vol.Optional(
                 "wait", default=True, description="Wait for the transfer to finish"
@@ -819,7 +819,7 @@ class WriteTagTool(llm.Tool):
         canvas: Any,
         warnings: list[str],
     ) -> dict[str, Any]:
-        """Run the guarded write; the answer is always a dict (`error` status for a refusal)."""
+        """Run the write; the answer is always a dict (`error` status for a refusal)."""
         address = entry.runtime_data.address
         try:
             if mode == "write":

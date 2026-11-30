@@ -100,7 +100,8 @@ async def test_api_registered_with_serializable_tools(hass: HomeAssistant, wolin
     assert write["properties"]["payload"]["type"] == "array"
     assert write["properties"]["payload"]["items"]["type"] == "object"
     assert write["properties"]["image"]["type"] == "string"
-    assert list(write["properties"]["mode"]["enum"]) == ["guarded", "write"]
+    assert list(write["properties"]["mode"]["enum"]) == ["write", "guarded"]
+    assert write["properties"]["mode"]["default"] == "write"
     assert list(write["properties"]["rotate"]["enum"]) == [0, 90, 180, 270]
     assert write["required"] == ["tag"]
 
@@ -297,7 +298,9 @@ async def test_write_sends_and_rate_limits(
     assert dry["status"] == "preview"
 
     hass.data[_WRITES][wolink_entry.entry_id] -= 31
-    again = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+    again = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, mode="guarded"
+    )
     assert again["status"] == "duplicate"  # guarded: the same image is on the tag
     assert tag_writer.write_prepared.await_count == 1
 
@@ -307,19 +310,21 @@ async def test_modes_differ_by_write_lock_and_duplicate(
 ) -> None:
     prevent_duplicates(hass, wolink_entry)
     wolink_entry.runtime_data.write_lock = True
-    locked = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+    locked = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, mode="guarded"
+    )
     assert locked["status"] == "locked"
     assert tag_writer.write_prepared.await_count == 0
-    # Nothing was sent, so the rate limit is not used up: mode write goes straight through.
-    sent = await call(
-        hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, mode="write"
-    )
+    # Nothing was sent, so the rate limit is not used up: the default mode write goes through.
+    sent = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
     assert sent["status"] == "written"
     assert tag_writer.write_prepared.await_count == 1
 
     wolink_entry.runtime_data.write_lock = False
     hass.data[_WRITES][wolink_entry.entry_id] -= 31
-    dup = await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+    dup = await call(
+        hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, mode="guarded"
+    )
     assert dup["status"] == "duplicate"
     hass.data.get(_WRITES, {}).pop(wolink_entry.entry_id, None)
     forced = await call(
@@ -392,18 +397,22 @@ async def test_dry_run_does_not_refund_a_real_write(
     assert hass.data[_WRITES][wolink_entry.entry_id] == stamp
 
 
+@pytest.mark.parametrize(
+    ("target", "mode"),
+    [("async_write_entry", {}), ("async_write_guarded_entry", {"mode": "guarded"})],
+)
 async def test_unexpected_error_becomes_an_error_and_refunds(
-    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer, target, mode
 ) -> None:
     def boom(*args, **kwargs):
         raise UnicodeError("label too long")
 
     tag_writer.write_hook = None
     with (
-        patch.object(llm_api, "async_write_guarded_entry", side_effect=boom),
+        patch.object(llm_api, target, side_effect=boom),
         pytest.raises(HomeAssistantError, match="UnicodeError"),
     ):
-        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD)
+        await call(hass, hass_admin_user, "write_tag", tag=ADDRESS, payload=PAYLOAD, **mode)
     assert wolink_entry.entry_id not in hass.data[_WRITES]
 
 
