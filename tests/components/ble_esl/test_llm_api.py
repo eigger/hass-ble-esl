@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 from io import BytesIO
 import json
 import time
@@ -80,7 +81,8 @@ async def call(hass: HomeAssistant, user, tool: str, **args: Any) -> dict[str, A
     return await call_with(hass, ctx(user), tool, args)
 
 
-async def call_with(hass, llm_context, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+async def raw_call(hass, llm_context, tool: str, args: dict[str, Any]) -> Any:
+    """The tool's answer as returned: a ToolResult or, on older Home Assistant, a dict."""
     instance = await llm.async_get_api(hass, "ble_esl", llm_context)
     for candidate in instance.tools:
         if candidate.name == tool:
@@ -88,6 +90,66 @@ async def call_with(hass, llm_context, tool: str, args: dict[str, Any]) -> dict[
                 hass, llm.ToolInput(tool_name=tool, tool_args=args), llm_context
             )
     raise AssertionError(tool)
+
+
+async def call_with(hass, llm_context, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    result = await raw_call(hass, llm_context, tool, args)
+    # A ToolResult where Home Assistant has one (the plain dict is deprecated).
+    return result.data if hasattr(result, "data") else result
+
+
+@dataclasses.dataclass
+class FakeToolResult:
+    data: dict[str, Any]
+    error: bool = False
+
+
+@pytest.mark.skipif(not hasattr(llm, "ToolResult"), reason="this Home Assistant has no ToolResult")
+async def test_tools_return_the_real_tool_result(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    result = await raw_call(hass, ctx(hass_admin_user), "list_tags", {})
+    assert isinstance(result, llm.ToolResult)
+    assert "tags" in result.data
+
+
+async def test_tools_return_tool_result_when_home_assistant_has_it(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, monkeypatch
+) -> None:
+    monkeypatch.setattr(llm_api, "_ToolResult", FakeToolResult)
+    context = ctx(hass_admin_user)
+    write = {"tag": ADDRESS, "payload": PAYLOAD, "dry_run": True}
+    draft = {"tag": ADDRESS, "payload": PAYLOAD}
+    for tool, args, status in (
+        ("list_tags", {}, None),
+        ("get_payload_guide", {}, None),
+        ("write_tag", write, "preview"),
+        ("draft_automation", draft, "ok"),
+    ):
+        result = await raw_call(hass, context, tool, args)
+        assert isinstance(result, FakeToolResult)
+        assert isinstance(result.data, dict)
+        if status:
+            assert result.data["status"] == status
+
+
+async def test_tools_return_a_plain_dict_without_tool_result(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, monkeypatch
+) -> None:
+    monkeypatch.setattr(llm_api, "_ToolResult", None)
+    context = ctx(hass_admin_user)
+    write = {"tag": ADDRESS, "payload": PAYLOAD, "dry_run": True}
+    draft = {"tag": ADDRESS, "payload": PAYLOAD}
+    for tool, args, status in (
+        ("list_tags", {}, None),
+        ("get_payload_guide", {}, None),
+        ("write_tag", write, "preview"),
+        ("draft_automation", draft, "ok"),
+    ):
+        result = await raw_call(hass, context, tool, args)
+        assert isinstance(result, dict)
+        if status:
+            assert result["status"] == status
 
 
 async def test_api_registered_with_serializable_tools(hass: HomeAssistant, wolink_entry) -> None:
