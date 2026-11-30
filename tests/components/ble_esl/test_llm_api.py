@@ -6,6 +6,7 @@ import asyncio
 import base64
 from io import BytesIO
 import json
+import time
 from typing import Any
 from unittest.mock import patch
 
@@ -20,6 +21,7 @@ from homeassistant.helpers import (
 from PIL import Image
 import pytest
 import voluptuous as vol
+import yaml
 
 from custom_components.ble_esl import llm_api
 
@@ -90,7 +92,12 @@ async def call_with(hass, llm_context, tool: str, args: dict[str, Any]) -> dict[
 
 async def test_api_registered_with_serializable_tools(hass: HomeAssistant, wolink_entry) -> None:
     instance = await llm.async_get_api(hass, "ble_esl", ctx())
-    assert [tool.name for tool in instance.tools] == ["list_tags", "get_payload_guide", "write_tag"]
+    assert [tool.name for tool in instance.tools] == [
+        "list_tags",
+        "get_payload_guide",
+        "write_tag",
+        "draft_automation",
+    ]
     schemas = {
         tool.name: to_openapi(tool.parameters, custom_serializer=instance.custom_serializer)
         for tool in instance.tools
@@ -104,6 +111,10 @@ async def test_api_registered_with_serializable_tools(hass: HomeAssistant, wolin
     assert write["properties"]["mode"]["default"] == "write"
     assert list(write["properties"]["rotate"]["enum"]) == [0, 90, 180, 270]
     assert write["required"] == ["tag"]
+    draft = schemas["draft_automation"]
+    assert draft["required"] == ["tag", "payload"]
+    assert draft["properties"]["triggers"]["type"] == "array"
+    assert list(draft["properties"]["mode"]["enum"]) == ["write", "guarded"]
 
 
 async def test_tools_name_their_integration(
@@ -118,6 +129,7 @@ async def test_tools_name_their_integration(
         "ListTagsTool": "ble_esl",
         "PayloadGuideTool": "ble_esl",
         "WriteTagTool": "ble_esl",
+        "DraftAutomationTool": "ble_esl",
     }
     assert "without an integration" not in caplog.text
     if hasattr(llm, "ToolAnnotations"):
@@ -138,8 +150,12 @@ async def test_tools_require_an_admin(
         user = await hass.auth.async_create_user("gone", group_ids=["system-admin"])
         await hass.auth.async_update_user(user, is_active=False)
         llm_context = ctx(user)
-    for tool in ("list_tags", "get_payload_guide", "write_tag"):
-        args = {"tag": ADDRESS, "payload": PAYLOAD} if tool == "write_tag" else {}
+    for tool in ("list_tags", "get_payload_guide", "write_tag", "draft_automation"):
+        args = (
+            {"tag": ADDRESS, "payload": PAYLOAD}
+            if tool in ("write_tag", "draft_automation")
+            else {}
+        )
         with pytest.raises(HomeAssistantError, match="administrators only"):
             await call_with(hass, llm_context, tool, args)
 
@@ -680,3 +696,501 @@ def test_jpeg_warning_says_it_cannot_keep_colors() -> None:
     url = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
     (warning,) = llm_api._inspect_data_image(url, ["black", "white"], "white", (64, 64))
     assert "JPEG cannot keep exact colors" in warning and warning.endswith("saved as PNG.")
+
+
+# ── draft_automation ─────────────────────────────────────────────────────
+
+TRIGGER = {"trigger": "state", "entity_id": "sensor.temp"}
+
+
+def temp_payload(value: str = "{{ states('sensor.temp') }} C") -> list[dict[str, Any]]:
+    return [{"type": "text", "x": 0, "y": 0, "value": value, "size": 20}]
+
+
+async def draft(hass, user, **args: Any) -> dict[str, Any]:
+    args.setdefault("tag", ADDRESS)
+    args.setdefault("payload", temp_payload())
+    return await call(hass, user, "draft_automation", **args)
+
+
+async def test_draft_automation_happy_path(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    hass.states.async_set("sensor.temp", "21.5")
+    result = await draft(hass, hass_admin_user, triggers=[TRIGGER], alias="Temp", rotate=90)
+    assert result["status"] == "ok" and result["errors"] == []
+    assert "warnings" not in result
+    assert result["rendered_payload"][0]["value"] == "21.5 C"
+    automation = result["automation"]
+    assert automation["alias"] == "Temp"
+    assert automation["triggers"] == [TRIGGER]
+    action = automation["actions"][-1]
+    assert action["action"] == "ble_esl.write"
+    assert action["target"] == {"device_id": device_id_of(hass)}
+    # The saved automation keeps the template, so the tag stays current.
+    assert action["data"]["payload"][0]["value"] == "{{ states('sensor.temp') }} C"
+    assert action["data"]["rotate"] == 90
+    parsed = yaml.safe_load(result["automation_yaml"])
+    assert parsed["actions"][-1]["action"] == "ble_esl.write"
+    assert "Nothing was saved" in result["note"]
+
+
+async def test_draft_automation_guarded_action(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    hass.states.async_set("sensor.temp", "1")
+    result = await draft(hass, hass_admin_user, triggers=[TRIGGER], mode="guarded")
+    assert result["status"] == "ok"
+    assert result["automation"]["actions"][-1]["action"] == "ble_esl.write_guarded"
+    assert "action: ble_esl.write_guarded" in result["automation_yaml"]
+
+
+async def test_draft_automation_template_problems(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    hass.states.async_set("sensor.gone", "unavailable")
+    payload = [
+        *temp_payload("{{ states('sensor.missing') }}"),
+        *temp_payload("{{ states('sensor.gone') }}"),
+        *temp_payload("{{ undefined_thing.x }}"),
+        *temp_payload("{{ 1 + }}"),
+    ]
+    result = await draft(hass, hass_admin_user, payload=payload, triggers=[TRIGGER])
+    assert result["status"] == "invalid"
+    assert "payload[2].value: unknown name `undefined_thing`" in result["errors"]
+    assert any(e.startswith("payload[3].value: template error") for e in result["errors"])
+    assert "payload[0].value: entity sensor.missing does not exist" in result["warnings"]
+    assert "payload[1].value: sensor.gone is unavailable right now" in result["warnings"]
+    assert "preview" not in result
+
+
+async def test_draft_automation_reports_payload_errors(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    payload = [{"type": "text", "x": 0, "y": 0, "value": "{{ 1 }}", "size": 99999}]
+    result = await draft(hass, hass_admin_user, payload=payload, triggers=[TRIGGER])
+    assert result["status"] == "invalid"
+    assert any("limit" in e for e in result["errors"])
+
+
+async def test_draft_automation_invalid_trigger(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    hass.states.async_set("sensor.temp", "1")
+    result = await draft(hass, hass_admin_user, triggers=[{"trigger": "no_such_trigger"}])
+    assert result["status"] == "invalid"
+    assert any("rejects the automation" in e for e in result["errors"])
+
+
+async def test_draft_automation_without_triggers_warns(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    hass.states.async_set("sensor.temp", "1")
+    result = await draft(hass, hass_admin_user)
+    assert result["status"] == "ok"
+    assert any(w.startswith("No triggers") for w in result["warnings"])
+    assert result["automation"]["triggers"] == []
+
+
+async def test_draft_automation_refuses_template_in_dlimg_url(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    payload = [{"type": "dlimg", "x": 0, "y": 0, "url": "{{ states('sensor.p') }}", "xsize": 8}]
+    result = await draft(hass, hass_admin_user, payload=payload, triggers=[TRIGGER])
+    assert result["status"] == "invalid"
+    assert any("templates are not allowed in `url`" in e for e in result["errors"])
+
+
+async def test_draft_automation_refuses_local_file(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    payload = [{"type": "dlimg", "x": 0, "y": 0, "url": "/config/www/a.png", "xsize": 8}]
+    result = await draft(hass, hass_admin_user, payload=payload, triggers=[TRIGGER])
+    assert result["status"] == "invalid" and result["errors"]
+
+
+async def test_draft_automation_adds_forecast_setup_action(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    value = "{{ fc['weather.home'].forecast[0].temperature }}"
+    result = await draft(hass, hass_admin_user, payload=temp_payload(value), triggers=[TRIGGER])
+    first, last = result["automation"]["actions"]
+    assert first["action"] == "weather.get_forecasts"
+    assert first["response_variable"] == "fc"
+    assert last["action"] == "ble_esl.write"
+    assert any("only exist when the automation runs" in w for w in result["warnings"])
+
+
+async def test_draft_automation_preview_dry_runs(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    hass.states.async_set("sensor.temp", "21.5")
+    result = await draft(hass, hass_admin_user, triggers=[TRIGGER], preview=True)
+    assert result["status"] == "ok"
+    assert result["preview"]["updated"] is True
+    assert result["preview"]["image_entity"].startswith("image.")
+    assert tag_writer.renders and tag_writer.write_prepared.await_count == 0
+
+
+async def test_draft_automation_preview_is_rate_limited(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer, monkeypatch
+) -> None:
+    monkeypatch.setattr(llm_api, "MIN_DRY_RUN_INTERVAL_S", 5.0)
+    hass.states.async_set("sensor.temp", "21.5")
+    first = await draft(hass, hass_admin_user, triggers=[TRIGGER], preview=True)
+    assert first["preview"]["updated"] is True
+    second = await draft(hass, hass_admin_user, triggers=[TRIGGER], preview=True)
+    # The draft is still returned; only the preview is held back.
+    assert second["status"] == "ok" and "preview" not in second
+    assert any("preview skipped: Retry the dry run" in w for w in second["warnings"])
+    assert len(tag_writer.renders) == 1
+
+
+async def test_draft_automation_preview_skipped_on_errors(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, tag_writer
+) -> None:
+    payload = temp_payload("{{ nope.x }}")
+    result = await draft(hass, hass_admin_user, payload=payload, triggers=[TRIGGER], preview=True)
+    assert result["status"] == "invalid"
+    assert tag_writer.renders == []
+
+
+async def test_draft_automation_unknown_tag_raises(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    with pytest.raises(HomeAssistantError, match="No tag matches"):
+        await draft(hass, hass_admin_user, tag="nope")
+
+
+async def test_payload_guide_describes_automations(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    guide = await call(hass, hass_admin_user, "get_payload_guide")
+    text = " ".join(guide["rules"])
+    assert "draft_automation" in text and "ble_esl.write" in text and "template" in text
+
+
+HOME = "/config/secret.png"
+
+
+def local_dlimg(**extra: Any) -> dict[str, Any]:
+    return {"type": "dlimg", "x": 0, "y": 0, "xsize": 8, "ysize": 8, "url": HOME, **extra}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # A templated type can turn a text element into a dlimg at run time.
+        [{**local_dlimg(), "type": "{{ 'dlimg' if is_state('sensor.t', 'on') else 'text' }}"}],
+        # A templated `elements` can render to a list holding a dlimg.
+        [{"type": "group", "elements": "{{ [{'type': 'dlimg', 'url': '/config/k.png'}] }}"}],
+        [{"type": "group", "elements": ["{{ {'type': 'dlimg', 'url': '/config/k.png'} }}"]}],
+        # So can a templated key.
+        [{"type": "text", "x": 0, "y": 0, "value": "a", "{{ 'url' }}": "/config/k.png"}],
+        # Any value of a dlimg.
+        [local_dlimg(alt="{{ 1 }}")],
+        [{**local_dlimg(), "url": "{{ '/config/k.png' }}"}],
+    ],
+)
+async def test_draft_automation_refuses_structural_templates(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, payload
+) -> None:
+    result = await draft(hass, hass_admin_user, payload=payload, triggers=[TRIGGER])
+    assert result["status"] == "invalid"
+    assert any("templates are not allowed" in e for e in result["errors"])
+
+
+async def test_draft_automation_refuses_list_results_outside_data_fields(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    result = await draft(
+        hass, hass_admin_user, payload=temp_payload("{{ [1, 2] }}"), triggers=[TRIGGER]
+    )
+    assert result["status"] == "invalid"
+    assert any("renders a list or object" in e for e in result["errors"])
+    # In a data field it is the point.
+    payload = [{"type": "qrcode", "x": 0, "y": 0, "data": "{{ 'a' }}", "boxsize": 2}]
+    ok = await draft(hass, hass_admin_user, payload=payload, triggers=[TRIGGER])
+    assert ok["status"] == "ok"
+
+
+async def test_draft_automation_still_validates_elements_that_need_run_time_values(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    payload = [
+        {"type": "text", "x": 0, "y": 0, "value": "hi", "size": 20},
+        local_dlimg(alt="{{ fc['weather.home'] }}"),
+    ]
+    result = await draft(hass, hass_admin_user, payload=payload, triggers=[TRIGGER])
+    assert result["status"] == "invalid"
+    assert any("templates are not allowed" in e for e in result["errors"])
+    # Without the template the local file is refused by the untrusted check.
+    plain_dlimg = [local_dlimg(), *temp_payload("{{ fc['weather.home'].x }}")]
+    result = await draft(hass, hass_admin_user, payload=plain_dlimg, triggers=[TRIGGER])
+    assert result["status"] == "invalid" and result["errors"]
+
+
+async def test_draft_automation_runtime_values_are_warnings_not_errors(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    hass.states.async_set("sensor.temp", "1")
+    payload = [
+        *temp_payload("{{ trigger.to_state.state }}"),
+        *temp_payload("{{ this.attributes.friendly_name }}"),
+        *temp_payload("{{ my_var | float(0) }}"),
+        *temp_payload("{{ fc['weather.home'].forecast[0].temperature }}"),
+        # A plain word that is also a response variable's name is just text.
+        *temp_payload("events {{ states('sensor.temp') }}"),
+    ]
+    result = await draft(
+        hass, hass_admin_user, payload=payload, triggers=[TRIGGER], variables={"my_var": 3}
+    )
+    assert result["status"] == "ok", result["errors"]
+    assert result["automation"]["variables"] == {"my_var": 3}
+    runtime = [w for w in result["warnings"] if "only exist when the automation runs" in w]
+    assert len(runtime) == 4
+    assert result["rendered_payload"][4]["value"] == "events 1"
+    # An undefined name that is none of those is still a mistake.
+    typo = await draft(
+        hass, hass_admin_user, payload=temp_payload("{{ nope.x }}"), triggers=[TRIGGER]
+    )
+    assert typo["status"] == "invalid"
+
+
+async def test_draft_automation_render_budget(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, monkeypatch
+) -> None:
+    payload = [*temp_payload("{{ 1 }}"), *temp_payload("{{ 2 }}")]
+    monkeypatch.setattr(llm_api, "MAX_TEMPLATES", 1)
+    result = await draft(hass, hass_admin_user, payload=payload, triggers=[TRIGGER])
+    assert result["status"] == "invalid"
+    assert any("More than 1 templates" in e for e in result["errors"])
+    monkeypatch.setattr(llm_api, "MAX_TEMPLATES", 50)
+    monkeypatch.setattr(llm_api, "RENDER_BUDGET_S", 0.0)
+    result = await draft(hass, hass_admin_user, payload=payload, triggers=[TRIGGER])
+    assert any("took over" in e for e in result["errors"])
+
+
+async def test_draft_automation_warns_about_unknown_entities_in_triggers(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    hass.states.async_set("sensor.temp", "1")
+    result = await draft(
+        hass,
+        hass_admin_user,
+        triggers=[
+            {"trigger": "state", "entity_id": ["sensor.temp", "sensor.nope"]},
+            {"trigger": "state", "entity_id": "sensor.nope3"},
+        ],
+        conditions=[{"condition": "state", "entity_id": "sensor.nope2", "state": "on"}],
+    )
+    assert result["status"] == "ok"
+    warnings = result["warnings"]
+    assert "triggers[0].entity_id: entity sensor.nope does not exist" in warnings
+    assert "triggers[1].entity_id: entity sensor.nope3 does not exist" in warnings
+    assert "conditions[0].entity_id: entity sensor.nope2 does not exist" in warnings
+    assert not any("sensor.temp does not" in w for w in warnings)
+
+
+HANGING = [
+    "{{ ('a' * 28) | regex_match('(a+)+b') }}",
+    "{{ states('sensor.t') | regex_replace('(a+)+b', '') }}",
+    "{{ states('sensor.t') | regex_search('x') }}",
+    "{{ states('sensor.t') | regex_findall('x') }}",
+    "{{ states('sensor.t') | regex_findall_index('x') }}",
+    "{{ states('sensor.t') is match('x') }}",
+    "{% if states('sensor.t') is search('x') %}a{% endif %}",
+    "{{ ['aaaaaaaaaaaaaaaaaaaaaaaaaaaa'] | select('match', '(a+)+b') | list }}",
+    "{{ ['aaaaaaaaaaaaaaaaaaaaaaaaaaaa'] | map('regex_match', '(a+)+b') | list }}",
+    "{{ (\"a\" * 26) | regex_match('(a+)+b') }}",
+    "{{ 'a' * 100000000 }}",
+    "{{ 100000000 * 'a' }}",
+    "{% set s = 'ab' %}{{ (s * 100000000) | length }}",
+    "{{ 9 ** 9 ** 9 ** 9 }}",
+    "{{ '%999999999d' | format(1) }}",
+    "{{ '%999999999d' % 1 }}",
+    "{{ 'a' | center(1000000000) }}",
+    "{{ 'a'.ljust(1000000000) }}",
+    "{{ [1] | map('string') | map('center', 99999999) | list }}",
+    # Growth by chained replace, a computed join separator and repeated doubling.
+    "{{ 'a' | replace('a', 'aaaaaaaaaa') | replace('a', 'aaaaaaaaaa') | replace('a', 'aaaaaaaaaa') }}",
+    "{% set s = range(1000) | join('aaaaaaaaaa') %}{{ range(10000) | join(s) | length }}",
+    "{{ range(10) | join(range(3) | join('aaaaaaaaaa')) }}",
+    "{% set a = 'aaaa' %}{% set b = a + a %}{% set c = b + b %}{{ c }}",
+    "{{ 'a' ~ 'a' }}" + " " * 1000 + "{{ 1 }}",
+    "{{ [1] | map('join', 'aaaaaaaaaaaaaaaa') | list }}",
+    "{{ namespace(a=1).a }}",
+    # One big string repeated by map arguments or loop variables.
+    "{{ range(300) | map('iif', range(100000) | join(','), '') | join | length }}",
+    "{{ [1] | map('iif', 'a', 'b') | list }}",
+    "{% for s in [range(100000) | join(',')] %}{% for i in range(300) %}{{ s }}{% endfor %}{% endfor %}",
+    "{{ range(99999) | list | length }}",
+]
+
+
+@pytest.mark.parametrize("template", HANGING)
+async def test_draft_automation_does_not_evaluate_risky_templates(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, template
+) -> None:
+    """Never compiled or rendered: a catastrophic regex cannot be interrupted."""
+    gaps: list[float] = []
+
+    async def ticker() -> None:
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.05)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    task = hass.async_create_background_task(ticker(), "ticker")
+    try:
+        # Compiling folds constants (it can run for minutes): nothing may reach it.
+        with patch(
+            "jinja2.environment.Environment.compile",
+            side_effect=AssertionError("the template was compiled"),
+        ):
+            result = await draft(
+                hass, hass_admin_user, payload=temp_payload(template), triggers=[TRIGGER]
+            )
+    finally:
+        task.cancel()
+    assert result["status"] == "ok", result["errors"]
+    assert any("not previewed: uses" in w for w in result["warnings"])
+    # The template is kept as written, for a person to read.
+    assert result["automation"]["actions"][-1]["data"]["payload"][0]["value"] == template
+    # A loose second check; the real one is that nothing was compiled.
+    assert max(gaps, default=0) < 2.0
+
+
+async def test_draft_automation_does_not_compile_risky_templates_in_validation(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    """Home Assistant's own validation compiles templates; it only sees safe ones."""
+    seen: list[dict[str, Any]] = []
+    real = llm_api._validate_automation
+
+    async def spy(hass_, automation):
+        seen.append(automation)
+        return await real(hass_, automation)
+
+    risky = "{{ ('a' * 26) | regex_match('(a+)+b') }}"
+    with patch.object(llm_api, "_validate_automation", spy):
+        await draft(
+            hass,
+            hass_admin_user,
+            payload=temp_payload(risky),
+            triggers=[{"trigger": "template", "value_template": risky}],
+        )
+        # Structural refusal: the whole payload is left out.
+        await draft(
+            hass,
+            hass_admin_user,
+            payload=[{"type": "text", "x": 0, "y": 0, "value": risky, "{{ 'k' }}": 1}],
+            triggers=[TRIGGER],
+        )
+    assert risky not in json.dumps(seen[0])
+    assert seen[1]["actions"][-1]["data"]["payload"] == []
+
+
+async def test_draft_automation_allowlisted_templates_are_rendered(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    hass.states.async_set("sensor.temp", "21.456", {"friendly_name": "Temp"})
+    payload = [
+        *temp_payload("{{ states('sensor.temp') | float | round(1) }}"),
+        *temp_payload("{{ state_attr('sensor.temp', 'friendly_name') | upper }}"),
+        *temp_payload("{{ now().strftime('%H') | int(0) >= 0 }}"),
+        *temp_payload("{% if 1 > 0 %}ab{% endif %}"),
+        *temp_payload("{{ [0, 1, 2] | select | list | length }}"),
+    ]
+    result = await draft(hass, hass_admin_user, payload=payload, triggers=[TRIGGER])
+    assert result["status"] == "ok", result["errors"]
+    assert "warnings" not in result
+    values = [element["value"] for element in result["rendered_payload"]]
+    assert values[0] == 21.5 and values[1] == "TEMP" and values[3] == "ab"
+    assert values[4] == 2
+
+
+async def test_draft_automation_stubs_do_not_hide_real_template_errors(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    hass.states.async_set("sensor.temp", "1")
+    for template in (
+        "{{ trigger.to_state.state }} {{ typo_name.x }}",
+        "{{ trigger.to_state.state }} {{ typo_name }}",
+        "{{ trigger.to_state.state }} {{ 1 + }}",
+        "{{ trigger.to_state.state }} {{ stats('sensor.temp') }}",
+    ):
+        result = await draft(
+            hass, hass_admin_user, payload=temp_payload(template), triggers=[TRIGGER]
+        )
+        assert result["status"] == "invalid", template
+        assert any("template error" in e or "unknown name" in e for e in result["errors"]), template
+    # What a stub can answer is fine: arithmetic, comparison, iteration, filters.
+    fine = temp_payload(
+        "{{ (trigger.to_state.state | float(0) + 1) }} {{ 'a' if trigger.to_state.state > 3 else 'b' }}"
+        " {% if trigger.ids %}{{ trigger.ids }}{% endif %}{{ this.state | round(1) }}"
+    )
+    result = await draft(hass, hass_admin_user, payload=fine, triggers=[TRIGGER])
+    assert result["status"] == "ok", result["errors"]
+
+
+async def test_draft_automation_converters_given_run_time_values_are_warnings(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    template = "{{ as_timestamp(trigger.to_state.last_changed) | timestamp_custom('%H:%M') }}"
+    result = await draft(hass, hass_admin_user, payload=temp_payload(template), triggers=[TRIGGER])
+    assert result["status"] == "ok", result["errors"]
+    assert any("not previewed" in w for w in result["warnings"])
+    # An unknown function is a mistake, found without evaluating anything.
+    result = await draft(
+        hass,
+        hass_admin_user,
+        payload=temp_payload("{{ stats('sensor.temp') }}"),
+        triggers=[TRIGGER],
+    )
+    assert result["status"] == "invalid"
+    assert "payload[0].value: unknown name `stats`" in result["errors"]
+    # A name that exists but is not evaluated stays a warning.
+    result = await draft(
+        hass,
+        hass_admin_user,
+        payload=temp_payload("{% if 1 %}a{% endif %}{{ namespace }}"),
+        triggers=[TRIGGER],
+    )
+    assert result["status"] == "ok", result["errors"]
+
+
+async def test_draft_automation_join_with_short_constant_separator_is_evaluated(
+    hass: HomeAssistant, wolink_entry, hass_admin_user
+) -> None:
+    hass.states.async_set("sensor.temp", "1")
+    payload = [
+        *temp_payload("{{ ['x', 'y'] | join('-') }}"),
+        *temp_payload("{{ [1, 2] | join }}"),
+        *temp_payload("{% if 1 %}1{% endif %}"),
+        *temp_payload("{{ foo if foo is defined else 'n' }}"),
+        *temp_payload("{{ foo | default('m') }}"),
+        *temp_payload("{{ [0, 1, 2] | select('gt', 1) | list | length }}"),
+    ]
+    result = await draft(hass, hass_admin_user, payload=payload, triggers=[TRIGGER])
+    assert result["status"] == "ok", result["errors"]
+    assert [e["value"] for e in result["rendered_payload"]] == ["x-y", 12, 1, "n", "m", 1]
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{{ foo.bar | default('m') }}",
+        "{{ foo | default('a') }} {{ foo.x }}",
+        "{{ foo.bar | default('a') }} {{ states('sensor.gone') | float }}",
+    ],
+)
+async def test_draft_automation_default_does_not_hide_undefined_names(
+    hass: HomeAssistant, wolink_entry, hass_admin_user, template
+) -> None:
+    """`default` only covers the name it is applied to, not an attribute of it."""
+    result = await draft(hass, hass_admin_user, payload=temp_payload(template), triggers=[TRIGGER])
+    assert result["status"] == "invalid"
+    assert any("foo" in e for e in result["errors"])

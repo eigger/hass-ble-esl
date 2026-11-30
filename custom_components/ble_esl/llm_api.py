@@ -10,13 +10,16 @@ elsewhere, so it gets no local files and only public https images.
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from io import BytesIO
+import json
 import logging
+import re
 import time
 from typing import Any
 
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import (
     area_registry as ar,
     config_validation as cv,
@@ -25,16 +28,20 @@ from homeassistant.helpers import (
     label_registry as lr,
     llm,
 )
+from homeassistant.helpers.template import Template
 from homeassistant.util.hass_dict import HassKey
 from homeassistant.util.json import JsonObjectType
 from imagespec.colors import NAMED_COLORS
 from imagespec.registry import get_spec, known_types
 from imagespec.spec import COMMON_FIELDS, UNSET
 from imagespec.validate import validate
+from jinja2 import TemplateSyntaxError, nodes as jinja_nodes
 from PIL import Image
 import voluptuous as vol
 
 from .const import CONF_MODEL, DEFAULT_MODEL, DOMAIN
+from .designer import forecast_steps
+from .designer.export import automation_draft, dump_yaml, export_yaml, plain, template_syntax
 from .device import resolve_preset
 from .payload_limits import ALLOWED_TYPES, validate_untrusted_payload
 from .renderer import PALETTES, oriented_preset
@@ -87,7 +94,9 @@ _DRY_RUNS: HassKey[dict[str, float]] = HassKey(f"{DOMAIN}_llm_dry_runs")
 API_PROMPT = (
     "BLE ESL e-paper tags: call list_tags for the tags and their size and colors, "
     "get_payload_guide before writing a payload, then write_tag. "
-    "Use dry_run to check a design first. A refresh takes 10-60 s and each tag accepts "
+    "Use dry_run to check a design first. To have a Home Assistant automation draw on a tag "
+    "(with templates and triggers), build and validate it with draft_automation; a person "
+    "saves it. A refresh takes 10-60 s and each tag accepts "
     f"one write per {int(MIN_WRITE_INTERVAL_S)} s."
 )
 
@@ -120,7 +129,12 @@ class BleEslLLMAPI(llm.API):
             api=self,
             api_prompt=API_PROMPT,
             llm_context=llm_context,
-            tools=[ListTagsTool(), PayloadGuideTool(), WriteTagTool(summary)],
+            tools=[
+                ListTagsTool(),
+                PayloadGuideTool(),
+                WriteTagTool(summary),
+                DraftAutomationTool(),
+            ],
             # The serializer Home Assistant's own Assist API uses: it returns the
             # "unsupported" marker of whichever schema converter the MCP Server has.
             custom_serializer=llm.selector_serializer,
@@ -407,6 +421,17 @@ _GUIDE_RULES = (
     "palette color.",
     "Containers: `group` / `stack` (also `row`, `column`) hold child `elements`. "
     "An element can take `visible: false`. Use write_tag dry_run to check, then write.",
+    "Automations: write_tag takes plain values only. In an automation, a plain value (text, "
+    "number, color) may be a Jinja template, e.g. value `{{ states('sensor.temp') }} C`, "
+    "rendered each time it runs. Templates are not allowed in `type`, `elements`, `url`, any "
+    "value of a dlimg, or in keys. draft_automation only previews simple templates (states, "
+    "attributes, basic filters, no regex, `*`, `**` or `%`); others are kept as written but "
+    "not checked. Values that exist only at run time (trigger, this, "
+    "variables, action responses) are not previewed. The action is `action: ble_esl.write` (or "
+    "`ble_esl.write_guarded`) with `target: {device_id: <tag device_id>}` and `data: "
+    "{payload: [...], rotate, background}`. Use draft_automation to render the templates "
+    "against current states, validate the payload and the automation and get the YAML; a "
+    "person reads and saves it (Settings > Automations > Edit in YAML).",
 )
 
 
@@ -756,13 +781,7 @@ class WriteTagTool(llm.Tool):
         previous = writes.get(entry.entry_id)
         mine: float | None = None
         if dry_run:
-            dry_runs = hass.data.setdefault(_DRY_RUNS, {})
-            last_dry = dry_runs.get(entry.entry_id)
-            if last_dry is not None:
-                wait_s = last_dry + MIN_DRY_RUN_INTERVAL_S - time.monotonic()
-                if wait_s > 0:
-                    raise HomeAssistantError(f"Retry the dry run after {int(wait_s) + 1} seconds.")
-            dry_runs[entry.entry_id] = time.monotonic()
+            _take_dry_run_slot(hass, entry)
         else:
             if previous is not None:
                 wait_s = previous + MIN_WRITE_INTERVAL_S - time.monotonic()
@@ -843,6 +862,17 @@ class WriteTagTool(llm.Tool):
         return _result(address, outcome, canvas, warnings)
 
 
+def _take_dry_run_slot(hass: HomeAssistant, entry: BleEslConfigEntry) -> None:
+    """Count a dry run of this tag, or refuse (HomeAssistantError) when one ran moments ago."""
+    dry_runs = hass.data.setdefault(_DRY_RUNS, {})
+    last_dry = dry_runs.get(entry.entry_id)
+    if last_dry is not None:
+        wait_s = last_dry + MIN_DRY_RUN_INTERVAL_S - time.monotonic()
+        if wait_s > 0:
+            raise HomeAssistantError(f"Retry the dry run after {int(wait_s) + 1} seconds.")
+    dry_runs[entry.entry_id] = time.monotonic()
+
+
 def _refund(
     hass: HomeAssistant, entry: BleEslConfigEntry, mine: float | None, previous: float | None
 ) -> None:
@@ -889,3 +919,836 @@ def _log_task_failure(task: asyncio.Task[Any]) -> None:
     """Retrieve a background write's exception so it is logged, not left unretrieved."""
     if not task.cancelled() and (err := task.exception()) is not None:
         _LOGGER.error("LLM write failed unexpectedly", exc_info=err)
+
+
+# ── draft_automation ─────────────────────────────────────────────────────
+
+MAX_TEMPLATES = 50
+"""Template strings rendered per call."""
+TEMPLATE_TIMEOUT_S = 0.5
+"""Longest a single template may render for."""
+RENDER_BUDGET_S = 5.0
+"""Total time all the templates of one call may take (they render on the event loop)."""
+MAX_EVALUATED_CHARS = 1000
+"""Longest template source that is evaluated; output can then only grow linearly."""
+MAX_PARSED_CHARS = 2000
+"""Longest template source that is even parsed."""
+MAX_RENDERED_PREVIEW_CHARS = 4000
+"""A rendered payload longer than this (as JSON) is left out of the answer."""
+_ACTIONS = {"write": "ble_esl.write", "guarded": "ble_esl.write_guarded"}
+_UNKNOWN_STATES = ("unknown", "unavailable")
+_DATA_FIELDS = frozenset({"data", "values", "items", "rows", "columns", "spans", "dash"})
+"""Fields that hold data, where a template may render to a list or an object."""
+_STRUCTURE_KEYS = ("type", "elements", "url")
+"""Keys of an element that decide what it is and what it loads: never templated."""
+_RUNTIME_NAMES = ("trigger", "this")
+"""Variables Home Assistant gives every automation run; not known when drafting."""
+_MAX_SEPARATOR = 8
+_ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+
+
+_NODES = (
+    *(
+        getattr(jinja_nodes, name)
+        for name in [
+            "Template",
+            "Output",
+            "TemplateData",
+            "Const",
+            "List",
+            "Tuple",
+            "Dict",
+            "Pair",
+            "Name",
+            "Getattr",
+            "Getitem",
+            "Slice",
+            "Compare",
+            "Operand",
+            "And",
+            "Or",
+            "Not",
+            "Neg",
+            "Pos",
+            "CondExpr",
+            "Add",
+            "Sub",
+            "Div",
+            "FloorDiv",
+            "Concat",
+            "If",
+            "Filter",
+            "Test",
+            "Call",
+            "Keyword",
+        ]
+    ),
+)
+_NODE_LABELS = {
+    jinja_nodes.Mul: "`*`",
+    jinja_nodes.Pow: "`**`",
+    jinja_nodes.Mod: "`%`",
+}
+_FILTERS = frozenset(
+    [
+        "float",
+        "int",
+        "round",
+        "default",
+        "d",
+        "upper",
+        "lower",
+        "title",
+        "capitalize",
+        "trim",
+        "string",
+        "length",
+        "count",
+        "first",
+        "last",
+        "join",
+        "list",
+        "sort",
+        "min",
+        "max",
+        "sum",
+        "abs",
+        "unique",
+        "reverse",
+        "bool",
+        "timestamp_custom",
+        "timestamp_local",
+        "timestamp_utc",
+        "as_datetime",
+        "as_timestamp",
+        "as_local",
+        "relative_time",
+        "time_since",
+        "time_until",
+        "iif",
+        "truncate",
+        "select",
+        "reject",
+        "selectattr",
+        "rejectattr",
+        "map",
+    ]
+)
+_TESTS = frozenset(
+    [
+        "defined",
+        "undefined",
+        "none",
+        "number",
+        "string",
+        "eq",
+        "equalto",
+        "ne",
+        "lt",
+        "le",
+        "gt",
+        "ge",
+        "in",
+        "is_state",
+        "is_state_attr",
+        "has_value",
+        "is_number",
+        "boolean",
+        "true",
+        "false",
+        "sequence",
+        "mapping",
+        "iterable",
+        "even",
+        "odd",
+        "sameas",
+    ]
+)
+_CALLS = frozenset(
+    [
+        "states",
+        "state_attr",
+        "is_state",
+        "is_state_attr",
+        "has_value",
+        "now",
+        "utcnow",
+        "today_at",
+        "as_timestamp",
+        "as_datetime",
+        "as_local",
+        "float",
+        "int",
+        "bool",
+        "min",
+        "max",
+        "iif",
+        "abs",
+        "round",
+        "area_name",
+        "device_attr",
+        "state_translated",
+        "timestamp_custom",
+        "timestamp_local",
+        "timestamp_utc",
+        "relative_time",
+        "time_since",
+        "time_until",
+        "timedelta",
+    ]
+)
+_METHODS = frozenset(
+    [
+        "strftime",
+        "isoformat",
+        "timestamp",
+        "total_seconds",
+        "items",
+        "keys",
+        "values",
+        "get",
+        "lower",
+        "upper",
+        "strip",
+        "split",
+        "startswith",
+        "endswith",
+    ]
+)
+
+
+def _short_text(node: Any) -> bool:
+    """A constant string of at most 8 characters."""
+    return (
+        isinstance(node, jinja_nodes.Const)
+        and isinstance(node.value, str)
+        and len(node.value) <= _MAX_SEPARATOR
+    )
+
+
+def _unsupported(
+    env: Any, text: str, known: frozenset[str] | set[str] = frozenset()
+) -> tuple[list[str], list[str]]:
+    """(unknown names, what draft_automation does not evaluate) of a template (parse only).
+
+    A template is rendered (and compiled, which already folds constants) on the event
+    loop. A regular expression, a repeated string, a huge power or a value that doubles
+    on every step can run or allocate there without bound, holding the interpreter lock,
+    with no way to stop it. So only a short allowlist of simple constructs, in a short
+    template, is ever compiled: with no multiplication, no assignment and no `replace`,
+    output can only grow linearly with the source. The rest is kept in the automation
+    as written but never evaluated. Syntax errors are left to the renderer.
+
+    A name that is not a Home Assistant global, a runtime name in `known` or defined by
+    the template itself is unknown: Home Assistant would raise "is undefined".
+    """
+    if len(text) > MAX_PARSED_CHARS:
+        return [], [f"a template of over {MAX_PARSED_CHARS} characters (too long to check)"]
+    try:
+        tree = env.parse(text)
+    except TemplateSyntaxError:
+        return [], []
+    found: list[str] = []
+    unknown: list[str] = []
+
+    def add(reason: str) -> None:
+        if reason not in found:
+            found.append(reason)
+
+    def named(args: list[Any], allowed: frozenset[str], what: str) -> None:
+        for arg in args:
+            if not (isinstance(arg, jinja_nodes.Const) and isinstance(arg.value, str)):
+                add(f"a computed {what} name")
+            elif arg.value not in allowed:
+                add(f"the {what} `{arg.value}`")
+
+    all_nodes = list(tree.find_all(jinja_nodes.Node))
+    defined = {"loop"} | {
+        node.name
+        for node in all_nodes
+        if isinstance(node, jinja_nodes.Name) and node.ctx in ("store", "param")
+    }
+    available = defined | set(env.globals) | _CALLS | set(known)
+    for node in all_nodes:
+        if isinstance(node, jinja_nodes.Test | jinja_nodes.Filter) and (
+            node.name in ("defined", "undefined", "default", "d")
+        ):
+            operand = node.node
+            if isinstance(operand, jinja_nodes.Name):
+                available.add(operand.name)
+    if len(text) > MAX_EVALUATED_CHARS:
+        add(f"a template over {MAX_EVALUATED_CHARS} characters")
+    for node in all_nodes:
+        if not isinstance(node, _NODES):
+            add(_NODE_LABELS.get(type(node), type(node).__name__))
+        elif isinstance(node, jinja_nodes.Name):
+            if node.ctx == "load" and node.name not in available and node.name not in unknown:
+                unknown.append(node.name)
+        elif isinstance(node, jinja_nodes.Filter):
+            if node.name not in _FILTERS:
+                add(f"the filter `{node.name}`")
+            elif node.name in ("select", "reject"):
+                named(node.args[:1], _TESTS, "test")
+            elif node.name in ("selectattr", "rejectattr"):
+                named(node.args[1:2], _TESTS, "test")
+            elif node.name == "map":
+                named(node.args[:1], _FILTERS - {"join"}, "filter")
+                if len(node.args) > 1 or any(kw.key != "attribute" for kw in node.kwargs):
+                    add("extra arguments to `map`")
+            elif node.name == "join" and (
+                (node.args and not _short_text(node.args[0]))
+                or any(kw.key == "d" and not _short_text(kw.value) for kw in node.kwargs)
+            ):
+                add("`join` with a separator that is not a short constant")
+        elif isinstance(node, jinja_nodes.Test):
+            if node.name not in _TESTS:
+                add(f"the test `{node.name}`")
+        elif isinstance(node, jinja_nodes.Call):
+            target = node.node
+            if isinstance(target, jinja_nodes.Name) and target.name in _CALLS:
+                continue
+            if isinstance(target, jinja_nodes.Getattr) and target.attr in _METHODS:
+                continue
+            label = getattr(target, "name", None) or getattr(target, "attr", None)
+            add(f"a call to `{label}`" if label else "a call")
+    return unknown, found
+
+
+def _neutralize(env: Any, value: Any) -> Any:
+    """A copy of `value` where templates that are not evaluated are replaced by a plain word.
+
+    Home Assistant compiles every template while it validates an automation; this keeps
+    the ones that were not allowlisted away from it. Blocking (parses): executor.
+    """
+    if isinstance(value, str):
+        return "unchecked" if template_syntax(value) and _unsupported(env, value)[1] else value
+    if isinstance(value, list):
+        return [_neutralize(env, item) for item in value]
+    if isinstance(value, dict):
+        return {key: _neutralize(env, item) for key, item in value.items()}
+    return value
+
+
+def _validation_copy(env: Any, automation: dict[str, Any], drop_payload: bool) -> dict[str, Any]:
+    """The automation as Home Assistant may safely validate it (never compiles risky text)."""
+    copy = _neutralize(env, automation)
+    if drop_payload:
+        copy["actions"][-1]["data"]["payload"] = []
+    return copy
+
+
+def _template_policy(value: Any, path: str = "payload") -> list[str]:
+    """Errors for templates the saved automation must not contain (raw payload).
+
+    The saved automation runs in trusted mode (local image files are allowed), and
+    Home Assistant renders templates in every string, dict keys included. So a
+    template may not choose what an element is (`type`, `elements`), what it loads
+    (`url`; for a dlimg, no value at all) or be a key.
+    """
+    errors: list[str] = []
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            errors += _template_policy(item, f"{path}[{index}]")
+    elif isinstance(value, dict):
+        kind = value.get("type")
+        element = "type" in value
+        dlimg = kind == "dlimg"
+        for key, item in value.items():
+            here = f"{path}.{key}"
+            if template_syntax(key):
+                errors.append(f"{path}: templates are not allowed in a key ({key!r})")
+            if element and key in _STRUCTURE_KEYS and template_syntax(item):
+                errors.append(f"{here}: templates are not allowed in `{key}` of an element")
+            elif dlimg and template_syntax(item):
+                errors.append(f"{here}: templates are not allowed anywhere in a dlimg element")
+            errors += _template_policy(item, here)
+    return errors
+
+
+class _Stub:
+    """Stands in for a value that only exists while the automation runs.
+
+    Permissive: attribute and item access, calls, iteration, comparison and
+    arithmetic answer another stub (or an empty or false value) instead of raising,
+    so an error left in a template is a real one. `touched` records the use, so the
+    template's result is known not to be real.
+    """
+
+    def __init__(self, touched: list[int]) -> None:
+        self._touched = touched
+
+    def _use(self, *args: Any, **kwargs: Any) -> _Stub:
+        self._touched.append(1)
+        return _Stub(self._touched)
+
+    def _no(self, *args: Any, **kwargs: Any) -> bool:
+        self._touched.append(1)
+        return False
+
+    def __getattr__(self, name: str) -> _Stub:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return self._use()
+
+    __getitem__ = __call__ = _use
+    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = _use
+    __truediv__ = __rtruediv__ = __floordiv__ = __rfloordiv__ = __mod__ = __rmod__ = _use
+    __pow__ = __rpow__ = __neg__ = __pos__ = __abs__ = _use
+    __eq__ = __ne__ = __lt__ = __le__ = __gt__ = __ge__ = __contains__ = __bool__ = _no
+    __hash__ = object.__hash__
+
+    def __iter__(self) -> Any:
+        self._touched.append(1)
+        return iter(())
+
+    def __len__(self) -> int:
+        self._touched.append(1)
+        return 0
+
+    def __float__(self) -> float:
+        self._touched.append(1)
+        return 0.0
+
+    def __int__(self) -> int:
+        self._touched.append(1)
+        return 0
+
+    def __str__(self) -> str:
+        self._touched.append(1)
+        return ""
+
+
+def _unstub(value: Any) -> Any:
+    if isinstance(value, _Stub):
+        return ""
+    if isinstance(value, list | tuple):
+        return [_unstub(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _unstub(item) for key, item in value.items()}
+    return value
+
+
+class _Renderer:
+    """Renders the templates of a payload against the current states, nothing else.
+
+    Every problem goes to `errors` or `warnings` with the path of the string, so an
+    agent sees them all at once. Values only known while the automation runs
+    (`trigger`, `this`, `variables`, action responses) are stubs: the template
+    renders to an empty string and a warning says so.
+    """
+
+    def __init__(self, hass: HomeAssistant, env: Any, runtime_names: set[str]) -> None:
+        self.hass = hass
+        self.env = env
+        self.known = frozenset(runtime_names)
+        self.runtime_names = runtime_names
+        self.errors: list[str] = []
+        self.warnings: list[str] = []
+        self.templates = 0
+        self.spent = 0.0
+        self.rendered_any = False
+        self.stubbed = False
+        self.stopped = False
+
+    async def value(self, value: Any, path: str, field: str = "") -> Any:
+        if isinstance(value, str):
+            return await self._string(value, path, field)
+        if isinstance(value, dict):
+            return {
+                key: await self.value(item, f"{path}.{key}", key) for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [
+                await self.value(item, f"{path}[{index}]", field)
+                for index, item in enumerate(value)
+            ]
+        return value
+
+    def _real_error(self, message: str) -> bool:
+        """Whether a template error is the template's own, not caused by a stand-in value."""
+        if message.startswith("TemplateSyntaxError"):
+            return True
+        return "UndefinedError" in message and not any(
+            f"'{name}'" in message for name in self.runtime_names
+        )
+
+    def _stop(self, message: str) -> None:
+        if not self.stopped:
+            self.stopped = True
+            self.errors.append(message)
+
+    async def _string(self, text: str, path: str, field: str) -> Any:
+        if self.stopped or not template_syntax(text):
+            return text
+        self.templates += 1
+        if self.templates > MAX_TEMPLATES:
+            self._stop(f"More than {MAX_TEMPLATES} templates; the rest are not checked")
+            return text
+        if self.spent >= RENDER_BUDGET_S:
+            self._stop(
+                f"Rendering the templates took over {RENDER_BUDGET_S:g} s; the rest are not "
+                "checked. Use fewer or simpler templates."
+            )
+            return text
+        unknown, reasons = await self.hass.async_add_executor_job(
+            _unsupported, self.env, text, self.known
+        )
+        if unknown:
+            self.errors.extend(f"{path}: unknown name `{name}`" for name in unknown)
+            return text
+        if reasons:
+            # Never compiled or rendered here: see _unsupported.
+            self.stubbed = True
+            self.warnings.append(
+                f"{path}: not previewed: uses {', '.join(reasons)}, which draft_automation "
+                "does not evaluate; it is kept as written, so a person should review it"
+            )
+            return ""
+        touched: list[int] = []
+        variables = {name: _Stub(touched) for name in self.runtime_names}
+        template = Template(text, self.hass)
+        started = time.monotonic()
+        try:
+            if await template.async_render_will_timeout(TEMPLATE_TIMEOUT_S, variables, strict=True):
+                self.errors.append(f"{path}: the template takes over {TEMPLATE_TIMEOUT_S:g} s")
+                return text
+            info = template.async_render_to_info(variables, strict=True)
+            rendered = info.result()
+        except TemplateError as err:
+            if touched and not self._real_error(str(err)):
+                # A converter or filter got a stand-in for a value that only exists when
+                # the automation runs: cannot be judged here.
+                self.stubbed = True
+                self.warnings.append(
+                    f"{path}: not previewed, the template needs values that only exist when the "
+                    "automation runs"
+                )
+                return ""
+            self.errors.append(f"{path}: template error: {err}")
+            return text
+        finally:
+            self.spent += time.monotonic() - started
+        rendered = _unstub(rendered)
+        if touched:
+            self.stubbed = True
+            self.warnings.append(
+                f"{path}: depends on values that only exist when the automation runs "
+                "(trigger, this, variables or an action's response); it is empty in this check "
+                "and preview"
+            )
+        self.rendered_any = True
+        if isinstance(rendered, list | dict) and field not in _DATA_FIELDS:
+            self.errors.append(
+                f"{path}: the template renders a list or object; only data fields "
+                f"({', '.join(sorted(_DATA_FIELDS))}) may"
+            )
+        for entity_id in sorted(info.entities):
+            state = self.hass.states.get(entity_id)
+            if state is None:
+                self.warnings.append(f"{path}: entity {entity_id} does not exist")
+            elif state.state in _UNKNOWN_STATES:
+                self.warnings.append(f"{path}: {entity_id} is {state.state} right now")
+        return rendered
+
+
+def _missing_entities(hass: HomeAssistant, value: Any, path: str) -> list[str]:
+    """Warnings for entity ids in triggers or conditions that Home Assistant does not know."""
+    found: list[str] = []
+    registry = er.async_get(hass)
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            found += _missing_entities(hass, item, f"{path}[{index}]")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            here = f"{path}.{key}"
+            if key == "entity_id":
+                for entity_id in [item] if isinstance(item, str) else (item or []):
+                    if (
+                        isinstance(entity_id, str)
+                        and _ENTITY_ID.match(entity_id)
+                        and hass.states.get(entity_id) is None
+                        and registry.async_get(entity_id) is None
+                    ):
+                        found.append(f"{here}: entity {entity_id} does not exist")
+            else:
+                found += _missing_entities(hass, item, here)
+    return found
+
+
+def _build_draft(
+    raw_payload: list[dict[str, Any]],
+    rendered: list[dict[str, Any]],
+    steps: list[dict[str, Any]],
+    *,
+    background: str,
+    device_id: str,
+    rotate: int,
+    alias: str,
+    description: str,
+    triggers: list[dict[str, Any]],
+    conditions: list[dict[str, Any]],
+    variables: dict[str, Any],
+    mode: str,
+) -> dict[str, Any]:
+    """The automation dict, as YAML, and the rendered payload's JSON length (blocking)."""
+    # The designer's own export: the same action, with the templates kept as written
+    # (`live`) and the steps that fill the variables the templates read.
+    exported = export_yaml(rendered, background, device_id, live=plain(raw_payload), rotate=rotate)
+    exported["setup_actions"] = steps
+    automation = automation_draft(
+        exported,
+        alias,
+        {
+            "description": description,
+            "triggers": plain(triggers),
+            "conditions": plain(conditions),
+            "mode": "queued",
+            "max": 2,
+            "max_exceeded": "silent",
+        },
+    )
+    automation["actions"][-1]["action"] = _ACTIONS[mode]
+    if variables:
+        automation["variables"] = plain(variables)
+    return {
+        "automation": automation,
+        "yaml": dump_yaml(automation),
+        "rendered_chars": len(json.dumps(rendered, ensure_ascii=False)),
+    }
+
+
+async def _validate_automation(hass: HomeAssistant, automation: dict[str, Any]) -> str | None:
+    """Home Assistant's own validation of the automation; the problem, or None."""
+    from homeassistant.components.automation.config import async_validate_config_item
+
+    try:
+        await async_validate_config_item(hass, "", automation)
+    except Exception as err:  # vol.Invalid, HomeAssistantError, ...
+        return str(err)
+    return None
+
+
+def _preview_entity_id(hass: HomeAssistant, entry: BleEslConfigEntry) -> str | None:
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_device(registry, entry.runtime_data.device_id):
+        if entity.domain == "image" and entity.translation_key == "preview_content":
+            return entity.entity_id
+    return None
+
+
+class DraftAutomationTool(llm.Tool):
+    """Build and check a Home Assistant automation that draws on a tag."""
+
+    name = "draft_automation"
+    integration = DOMAIN
+    # Not annotated read-only: `preview` runs a dry run, which updates the tag's
+    # preview image (as write_tag's dry_run does). Without `preview` it changes nothing.
+    description = (
+        "Draft a Home Assistant automation that writes a tag's display, and check it against this "
+        "Home Assistant. It is never saved: a person reads it and creates it (Settings > "
+        "Automations > Create > Edit in YAML) and can try it with Run actions. `payload` is as "
+        "in write_tag (see get_payload_guide) but any plain value (text, numbers, colors) may be "
+        "a Jinja template, for example \"{{ states('sensor.temp') }} C\". Templates are not "
+        "allowed in `type`, `elements`, `url`, any value of a dlimg, or in keys. Only simple "
+        "templates are previewed (states, attributes, basic filters; no regex, `*`, `**`, `%`): "
+        "others are kept as written but not checked, with a warning. Templates are "
+        "rendered with the current states and the result is checked like write_tag does; "
+        "values that only exist when the automation runs (trigger, this, `variables`, action "
+        "responses) are not previewed. The YAML keeps the templates, so the tag stays up to "
+        "date. `triggers` and `conditions` are Home Assistant triggers and conditions (current "
+        'syntax, e.g. {"trigger": "state", "entity_id": "sensor.temp"}); without triggers the '
+        "automation never runs by itself. `mode` write (ble_esl.write, default) or guarded "
+        "(ble_esl.write_guarded). `preview` also dry-runs the rendered payload, so the tag's "
+        "preview image shows it (nothing is sent to the tag). The answer has `status` ok "
+        "or invalid, `automation_yaml`, `errors` and `warnings` (with the path of each "
+        "problem): fix the errors and call again."
+    )
+    parameters = vol.Schema(
+        {
+            vol.Required(
+                "tag", description="Address, label id, device name or device_id from list_tags"
+            ): cv.string,
+            vol.Required(
+                "payload",
+                description="Drawing elements (see get_payload_guide); plain values may be "
+                "templates",
+            ): [dict],
+            vol.Optional("triggers", description="Automation triggers, a list of objects"): [dict],
+            vol.Optional("conditions", description="Automation conditions, a list of objects"): [
+                dict
+            ],
+            vol.Optional(
+                "variables",
+                description="The automation's `variables:` (name -> value); templates may use "
+                "them, but they are not previewed",
+            ): dict,
+            vol.Optional("alias", description="Name of the automation"): cv.string,
+            vol.Optional("description", description="Description of the automation"): cv.string,
+            vol.Optional(
+                "mode", default="write", description="write or guarded: which action it calls"
+            ): vol.In(("write", "guarded")),
+            vol.Optional(
+                "rotate",
+                default=0,
+                description="Degrees 0/90/180/270; 90 and 270 swap the canvas width and height",
+            ): vol.All(vol.Coerce(int), vol.In((0, 90, 180, 270))),
+            vol.Optional("background", default="white"): vol.In(BACKGROUNDS),
+            vol.Optional(
+                "preview",
+                default=False,
+                description="Also dry-run the rendered payload into the tag's preview image",
+            ): cv.boolean,
+        }
+    )
+
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext
+    ) -> JsonObjectType:
+        # Unusable input (not an admin, unknown tag, bad arguments, empty payload) raises;
+        # everything about the payload and the automation is answered as errors and warnings.
+        await _require_admin(hass, llm_context)
+        args = self.parameters(tool_input.tool_args)
+        entry = resolve_tag(hass, args["tag"])
+        data = entry.runtime_data
+        if not data.device_id:
+            raise HomeAssistantError("This tag has no registered device")
+        raw_payload: list[dict[str, Any]] = args["payload"]
+        if not raw_payload:
+            raise HomeAssistantError("payload is empty; add at least one element.")
+        options = {**entry.data, **entry.options}
+        preset = resolve_preset(
+            hass, data.protocol, data.address, options.get(CONF_MODEL, DEFAULT_MODEL)
+        ).preset
+        canvas = oriented_preset(preset, args["rotate"])
+        palette = _palette_names(preset)
+        triggers = args.get("triggers", [])
+        conditions = args.get("conditions", [])
+        variables = args.get("variables", {})
+        warnings: list[str] = []
+
+        # What the raw payload may not contain is decided before anything is rendered.
+        env = Template("", hass)._env
+        errors = await hass.async_add_executor_job(_template_policy, raw_payload)
+        refused = bool(errors)
+        # Scans the whole payload (a data: URL can be megabytes): not on the event loop.
+        steps = await hass.async_add_executor_job(forecast_steps, raw_payload)
+        runtime = {*_RUNTIME_NAMES, *variables, *(step["response_variable"] for step in steps)}
+        renderer = _Renderer(hass, env, runtime)
+        rendered = raw_payload if errors else plain(await renderer.value(raw_payload, "payload"))
+        errors += renderer.errors
+        warnings += renderer.warnings
+
+        if not errors:
+            try:
+                await hass.async_add_executor_job(
+                    validate_untrusted_payload, rendered, True, (canvas.width, canvas.height)
+                )
+            except ValueError as err:
+                errors.append(str(err))
+            issue_errors, issue_warnings = await hass.async_add_executor_job(
+                _payload_issues, rendered
+            )
+            errors += issue_errors
+            warnings += issue_warnings
+            if errors and renderer.stubbed:
+                errors.append(
+                    "Values that only exist when the automation runs were replaced by empty "
+                    "strings for this check; an error on such a value may not be real."
+                )
+            if not errors:
+                warnings += await hass.async_add_executor_job(
+                    _payload_image_warnings, rendered, palette, args["background"]
+                )
+
+        warnings += _missing_entities(hass, triggers, "triggers")
+        warnings += _missing_entities(hass, conditions, "conditions")
+        built = await hass.async_add_executor_job(
+            partial(
+                _build_draft,
+                raw_payload,
+                rendered,
+                steps,
+                background=args["background"],
+                device_id=data.device_id,
+                rotate=args["rotate"],
+                alias=args.get("alias") or f"BLE ESL: {_device_name(hass, entry)}",
+                description=args.get("description", ""),
+                triggers=triggers,
+                conditions=conditions,
+                variables=variables,
+                mode=args["mode"],
+            )
+        )
+        automation = built["automation"]
+        if not triggers:
+            warnings.append(
+                "No triggers: the automation never runs by itself. Pass `triggers`, or a person "
+                "has to add them in Home Assistant."
+            )
+        safe = await hass.async_add_executor_job(_validation_copy, env, automation, refused)
+        if problem := await _validate_automation(hass, safe):
+            errors.append(f"Home Assistant rejects the automation: {problem}")
+
+        result: dict[str, Any] = {
+            "status": "invalid" if errors else "ok",
+            "tag": data.address,
+            **_canvas(canvas),
+            "automation_yaml": built["yaml"],
+            "automation": automation,
+        }
+        if renderer.rendered_any and not errors:
+            if built["rendered_chars"] <= MAX_RENDERED_PREVIEW_CHARS:
+                result["rendered_payload"] = rendered
+            else:
+                warnings.append("rendered_payload is left out because it is long")
+
+        if args["preview"]:
+            if errors:
+                warnings.append("preview skipped: fix the errors first")
+            else:
+                warnings += await self._preview(hass, entry, rendered, args, result)
+
+        result["errors"] = errors[:20]
+        if warnings:
+            result["warnings"] = warnings[:20]
+        result["note"] = (
+            "Nothing was saved. The saved automation runs in trusted mode, so a person should "
+            "read automation_yaml, then create it in Home Assistant (Settings > Automations & "
+            "scenes > Create automation > Edit in YAML) and can test it with Run actions."
+        )
+        return result
+
+    async def _preview(
+        self,
+        hass: HomeAssistant,
+        entry: BleEslConfigEntry,
+        rendered: list[dict[str, Any]],
+        args: dict[str, Any],
+        result: dict[str, Any],
+    ) -> list[str]:
+        """Dry-run the rendered payload (nothing is sent); returns warnings."""
+        try:
+            _take_dry_run_slot(hass, entry)
+        except HomeAssistantError as err:
+            return [f"preview skipped: {err}"]
+        write_data = {
+            "payload": rendered,
+            "rotate": args["rotate"],
+            "background": args["background"],
+            "dry_run": True,
+        }
+        try:
+            await async_write_entry(hass, entry, write_data, untrusted=True)
+        except WriteFailed as err:
+            return [f"preview failed: {err.outcome.error}"]
+        except HomeAssistantError as err:
+            return [f"preview failed: {err}"]
+        except Exception as err:
+            _LOGGER.exception("Preview of a drafted automation failed unexpectedly")
+            return [f"preview failed: {type(err).__name__}: {err}"]
+        result["preview"] = {
+            "updated": True,
+            "image_entity": _preview_entity_id(hass, entry),
+            "note": "Rendered only; nothing was sent to the tag.",
+        }
+        return []
