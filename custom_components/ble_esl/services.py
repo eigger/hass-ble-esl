@@ -367,7 +367,7 @@ async def build_write_job_from_data(
 
     `untrusted` renders a payload a language model wrote: no local image files,
     only public https hosts, smaller images, drawn in a limited child process
-    (see untrusted_render).
+    (see untrusted_render and `imagespec.untrusted`).
     """
     data = entry.runtime_data
     lifecycle_generation = data.lifecycle_generation
