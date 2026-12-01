@@ -3,7 +3,7 @@ the BLE ESL tags and draw on them.
 
 The tools do the work through the same write paths as the `ble_esl.write`
 (default) and `ble_esl.write_guarded` actions, in an untrusted rendering mode (see
-safe_images): the agent's content may have been steered by text it read
+untrusted_render and `imagespec.untrusted`): the agent's content may have been steered by text it read
 elsewhere, so it gets no local files and only public https images.
 """
 
@@ -35,6 +35,13 @@ from homeassistant.util.json import JsonObjectType
 from imagespec.colors import NAMED_COLORS
 from imagespec.registry import get_spec, known_types
 from imagespec.spec import COMMON_FIELDS, UNSET
+from imagespec.untrusted import (
+    ALLOWED_TYPES,
+    PALETTES,
+    decode_data_url,
+    validate_dlimg_url,
+    validate_untrusted_payload,
+)
 from imagespec.validate import validate
 from jinja2 import TemplateSyntaxError, nodes as jinja_nodes
 from PIL import Image
@@ -44,9 +51,7 @@ from .const import CONF_MODEL, DEFAULT_MODEL, DOMAIN
 from .designer import forecast_steps
 from .designer.export import automation_draft, dump_yaml, export_yaml, plain, template_syntax
 from .device import resolve_preset
-from .payload_limits import ALLOWED_TYPES, validate_untrusted_payload
-from .renderer import PALETTES, oriented_preset
-from .safe_images import _decode_data_url, validate_dlimg_url
+from .renderer import oriented_preset
 from .services import (
     WriteFailed,
     WriteOutcome,
@@ -54,6 +59,7 @@ from .services import (
     async_write_guarded_entry,
 )
 from .types import BleEslConfigEntry
+from .untrusted_render import POLICY
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -564,7 +570,7 @@ def _check_image(image: str) -> None:
     if lowered.startswith("data:") and not lowered.startswith("data:image/"):
         raise HomeAssistantError("image: a data: URL must be an image (data:image/...;base64,...)")
     try:
-        validate_dlimg_url(image, decode=True)
+        validate_dlimg_url(image, decode=True, policy=POLICY)
     except ValueError as err:
         raise HomeAssistantError(f"image: {err}") from err
 
@@ -594,7 +600,7 @@ def _inspect_data_image(
     if not isinstance(url, str) or not url.strip().lower().startswith("data:"):
         return []
     try:
-        with Image.open(BytesIO(_decode_data_url(url.strip()))) as source:
+        with Image.open(BytesIO(decode_data_url(url.strip()))) as source:
             size = source.size
             lossy = source.format == "JPEG"
             # Shrink before converting (JPEGs decode at reduced size). Nearest-neighbour
@@ -793,7 +799,11 @@ class WriteTagTool(llm.Tool):
             try:
                 # Decodes inline images: not on the event loop.
                 await hass.async_add_executor_job(
-                    validate_untrusted_payload, payload, True, (canvas.width, canvas.height)
+                    validate_untrusted_payload,
+                    payload,
+                    True,
+                    (canvas.width, canvas.height),
+                    POLICY,
                 )
             except ValueError as err:
                 raise HomeAssistantError(str(err)) from err
@@ -1741,7 +1751,11 @@ class DraftAutomationTool(llm.Tool):
         if not errors:
             try:
                 await hass.async_add_executor_job(
-                    validate_untrusted_payload, rendered, True, (canvas.width, canvas.height)
+                    validate_untrusted_payload,
+                    rendered,
+                    True,
+                    (canvas.width, canvas.height),
+                    POLICY,
                 )
             except ValueError as err:
                 errors.append(str(err))

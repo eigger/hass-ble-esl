@@ -13,15 +13,14 @@ from homeassistant.components.recorder.history import get_significant_states
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.dt import utcnow
 from imagespec import RenderContext, RenderError, render
-from PIL import Image
-
-from .render_core import (
+from imagespec.untrusted import (
     DEFAULT_FONT,
     PALETTES,
     encode_png,  # noqa: F401 - re-exported for the services and the designer
     make_font_resolver,
     prepare_elements,
 )
+from PIL import Image
 
 _LOGGER = logging.getLogger(__name__)
 

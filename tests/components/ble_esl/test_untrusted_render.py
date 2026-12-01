@@ -4,22 +4,21 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-import resource
 import sys
-import textwrap
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
+from imagespec.untrusted import Sandbox, SandboxError
 from PIL import Image, ImageChops
 import pytest
 
 from custom_components.ble_esl import renderer, untrusted_render
 from custom_components.ble_esl.esl_ble.base import DevicePreset
 from custom_components.ble_esl.renderer import render_image
-from custom_components.ble_esl.untrusted_render import render_untrusted, run_worker
+from custom_components.ble_esl.untrusted_render import POLICY, get_sandbox, render_untrusted
 
 PRESET = DevicePreset("t", "T", 128, 64, "BWRY")
 PAYLOAD = [
@@ -30,21 +29,6 @@ PAYLOAD = [
 linux_only = pytest.mark.skipif(
     sys.platform != "linux", reason="RLIMIT_AS is only enforced on Linux"
 )
-
-
-def job(payload=None, **extra):
-    return {
-        "payload": PAYLOAD if payload is None else payload,
-        "width": 128,
-        "height": 64,
-        "colors": "BWRY",
-        "rotate": 0,
-        "background": "white",
-        "font_dirs": [],
-        "history": {},
-        "cafile": None,
-        **extra,
-    }
 
 
 @pytest.fixture(autouse=True)
@@ -62,9 +46,7 @@ async def test_worker_renders_what_the_process_renders(hass: HomeAssistant) -> N
         assert ImageChops.difference(image, expected).getbbox() is None
 
 
-async def test_worker_refuses_what_the_validator_would_not_let_through(
-    hass: HomeAssistant,
-) -> None:
+async def test_refusals_surface_as_home_assistant_errors(hass: HomeAssistant) -> None:
     # Past the static checks (a plain https URL), the worker's own fetcher refuses a private host.
     element = {
         "type": "dlimg",
@@ -76,88 +58,64 @@ async def test_worker_refuses_what_the_validator_would_not_let_through(
     }
     with pytest.raises(HomeAssistantError, match="not a public address"):
         await render_untrusted(hass, PRESET, [element])
-    # And without the worker's validator, a local file is still refused by the renderer.
-    local = {**element, "url": "/etc/hosts"}
-    with pytest.raises(HomeAssistantError, match="local file paths are disabled"):
-        await run_worker(job([local], validate=False))
     with pytest.raises(HomeAssistantError, match="not allowed"):
         await render_untrusted(hass, PRESET, [{"type": "shell"}])
 
 
-async def test_worker_validates_again(hass: HomeAssistant) -> None:
-    bomb = [{"type": "text", "x": 0, "y": 0, "value": "W" * 5000, "size": 4000}]
-    with pytest.raises(HomeAssistantError, match="characters"):
-        await run_worker(job(bomb))
-
-
-@linux_only
-async def test_memory_bomb_is_stopped_in_the_child(hass: HomeAssistant) -> None:
-    # Past the static validator on purpose: this is what the limit is for.
-    bomb = [
-        {
-            "type": "text",
-            "x": 0,
-            "y": 0,
-            "value": ("W" * 20 + "\n") * 95,
-            "size": 200,
-            "spacing": 1200,
-            "rotation": 45,
-        }
-    ]
-    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    with pytest.raises(HomeAssistantError, match=r"memory|stopped|failed"):
-        await run_worker(job(bomb, validate=False))
-    grown_mb = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
-    assert grown_mb < 200
-
-
-def fake_worker(tmp_path, body: str):
-    path = tmp_path / "worker.py"
-    path.write_text(textwrap.dedent(body))
-    return patch.object(untrusted_render, "WORKER", path)
-
-
-async def test_slow_render_times_out_and_is_killed(tmp_path) -> None:
-    pid_file = tmp_path / "pid"
-    with fake_worker(
-        tmp_path,
-        f"""
-        import os, sys, time
-        open({str(pid_file)!r}, "w").write(str(os.getpid()))
-        time.sleep(60)
-        """,
+async def test_a_refused_payload_never_reads_the_recorder(hass: HomeAssistant) -> None:
+    with (
+        patch.object(untrusted_render, "prefetch_history", AsyncMock()) as prefetch,
+        pytest.raises(HomeAssistantError, match="not allowed"),
     ):
-        started = asyncio.get_running_loop().time()
-        with pytest.raises(HomeAssistantError, match=r"longer than 0\.5 seconds"):
-            await run_worker(job(), timeout=0.5)
-    assert asyncio.get_running_loop().time() - started < 5
-    pid = int(pid_file.read_text())
-    with pytest.raises(ProcessLookupError):
-        import os
-
-        os.kill(pid, 0)
+        await render_untrusted(hass, PRESET, [{"type": "shell"}])
+    prefetch.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("body", "message"),
-    [
-        ("import sys; sys.stderr.write('ERROR: nope\\n'); sys.exit(2)", "nope"),
-        ("import sys; sys.exit(3)", "out of memory"),
-        ("import os, signal; os.kill(os.getpid(), signal.SIGKILL)", "stopped"),
-        ("import sys; sys.stdout.buffer.write(b'x' * (17 * 1024 * 1024))", "too much output"),
-        ("import sys; sys.exit(9)", "failed"),
-    ],
-)
-async def test_worker_failures_have_clear_messages(tmp_path, body, message) -> None:
-    with fake_worker(tmp_path, body), pytest.raises(HomeAssistantError, match=message):
-        await run_worker(job())
+async def test_sandbox_failures_surface_as_home_assistant_errors(hass: HomeAssistant) -> None:
+    with (
+        patch.object(Sandbox, "render", AsyncMock(side_effect=SandboxError("it broke"))),
+        pytest.raises(HomeAssistantError, match="it broke"),
+    ):
+        await render_untrusted(hass, PRESET, PAYLOAD)
+
+
+async def test_one_sandbox_per_instance_with_the_integration_policy(hass: HomeAssistant) -> None:
+    sandbox = get_sandbox(hass)
+    assert get_sandbox(hass) is sandbox
+    assert sandbox.policy is POLICY
+    assert POLICY.user_agent == "HomeAssistant-ble_esl"
+    assert sandbox.font_dirs[0].endswith("fonts")
+    assert sandbox.font_dirs[1] == hass.config.path("www/fonts")
+
+
+async def test_render_options_reach_the_sandbox(hass: HomeAssistant) -> None:
+    history = {"sensor.a": [{"state": "1", "last_changed": "2026-01-01T00:00:00+00:00"}]}
+    render = AsyncMock(return_value=Image.new("RGB", (64, 128), "white"))
+    with (
+        patch.object(untrusted_render, "prefetch_history", AsyncMock(return_value=history)),
+        patch.object(Sandbox, "render", render),
+    ):
+        await render_untrusted(hass, PRESET, PAYLOAD, rotate=90, background="black")
+        await render_untrusted(
+            hass, DevicePreset("t", "T", 128, 64, "BW"), PAYLOAD, background="white"
+        )
+    first, second = render.await_args_list
+    assert first.args == (PAYLOAD, 128, 64)  # the unrotated canvas
+    assert first.kwargs == {
+        "palette": ["black", "white", "red", "yellow"],
+        "rotate": 90,
+        "background": "black",
+        "history": history,
+    }
+    assert second.kwargs["palette"] == ["black", "white"]
+    assert second.kwargs["rotate"] == 0
 
 
 async def test_renders_run_one_at_a_time(hass: HomeAssistant) -> None:
     running = 0
     peak = 0
 
-    async def fake_run(job, timeout=20.0):
+    async def fake_run(self, job, timeout=None):
         nonlocal running, peak
         running += 1
         peak = max(peak, running)
@@ -167,9 +125,33 @@ async def test_renders_run_one_at_a_time(hass: HomeAssistant) -> None:
         Image.new("RGB", (128, 64), "white").save(buffer, "PNG")
         return buffer.getvalue()
 
-    with patch.object(untrusted_render, "run_worker", fake_run):
+    with patch.object(Sandbox, "run_job", fake_run):
         images = await asyncio.gather(*(render_untrusted(hass, PRESET, PAYLOAD) for _ in range(4)))
     assert len(images) == 4
+    assert peak == 1
+
+
+async def test_history_is_read_one_render_at_a_time(hass: HomeAssistant) -> None:
+    # The recorder history is fetched under the render lock, so concurrent requests
+    # never hold several windows of history (or read the recorder) at once.
+    running = 0
+    peak = 0
+
+    async def slow_prefetch(hass, payload):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.05)
+        running -= 1
+        return {}
+
+    render = AsyncMock(return_value=Image.new("RGB", (128, 64), "white"))
+    with (
+        patch.object(untrusted_render, "prefetch_history", slow_prefetch),
+        patch.object(Sandbox, "render", render),
+    ):
+        await asyncio.gather(*(render_untrusted(hass, PRESET, PAYLOAD) for _ in range(4)))
+    assert render.await_count == 4
     assert peak == 1
 
 
@@ -216,12 +198,6 @@ async def test_history_is_prefetched_for_plots(hass: HomeAssistant) -> None:
     assert ImageChops.difference(image, Image.new("RGB", image.size, "white")).getbbox()
 
 
-async def test_plot_without_prefetched_history_is_an_error(hass: HomeAssistant) -> None:
-    plot = {"type": "plot", "data": [{"entity": "sensor.secret"}], "x_end": 127, "y_end": 63}
-    with pytest.raises(HomeAssistantError, match="no recorded data"):
-        await run_worker(job([plot]))
-
-
 async def test_history_is_read_one_entity_at_a_time_and_thinned(
     hass: HomeAssistant, monkeypatch
 ) -> None:
@@ -261,9 +237,7 @@ async def test_the_largest_allowed_payload_renders_within_the_limits(
     import base64
     import io
 
-    from custom_components.ble_esl.safe_images import MAX_UNTRUSTED_IMAGE_PIXELS
-
-    side = int(MAX_UNTRUSTED_IMAGE_PIXELS**0.5) - 1
+    side = int(POLICY.max_image_pixels**0.5) - 1
     source = Image.new("RGB", (side, side), "red")
     buffer = io.BytesIO()
     source.save(buffer, "PNG")

@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2.0.1
+
+### Changed
+
+- The safety layer for payloads written by an AI agent (limits, public-only image downloads and the resource-limited render process) now comes from `imagespec.untrusted`, so the integration needs **imagespec 1.3.0** or newer. The limits, error messages and the user agent of image downloads are unchanged.
+
+## 2.0.0
 
 ### Changed
 
