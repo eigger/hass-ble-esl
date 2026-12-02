@@ -15,6 +15,11 @@ SERVICE_UUIDS = (
 CMD_START = 0x01
 CMD_SIZE = 0x02
 CMD_IMAGE = 0x03
+CMD_LED = 0x22  # flash the LED: R G B (on/off each), interval_ms u16, duration_s u32
+# WARNING: more commands answer on the same characteristic, and two of them are
+# dangerous. 0x19 followed by 6 bytes sets a NEW BLE MAC ADDRESS (the tag
+# would vanish from Home Assistant), and 0x20 REBOOTS the tag. Never implement,
+# send or expose them. (0x30 RGB did nothing on the tested tag.)
 REPLY_START = bytes((0x01, 0xF4, 0x00))
 REPLY_SIZE = 0x02
 REPLY_PART = 0x05

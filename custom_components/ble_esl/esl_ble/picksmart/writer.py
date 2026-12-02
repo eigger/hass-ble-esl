@@ -34,6 +34,7 @@ from .wire import (
     is_done_reply,
     is_size_reply,
     is_start_reply,
+    led_command,
     part_count,
     requested_part,
     size_command,
@@ -56,16 +57,8 @@ def prepare(preset: DevicePreset, image: Image.Image, address: str) -> bytes:
     return encode_image(image, preset)
 
 
-async def write_session(
-    client: BleakClient,
-    address: str,
-    preset: DevicePreset,
-    prepared: Awaitable[bytes],
-    *,
-    pacing_s: float = 0.0,
-    trace: SessionTrace,
-) -> WriteResult:
-    """Find the command and image characteristics, then send the payload."""
+def find_characteristics(client: BleakClient) -> tuple[str, str]:
+    """The command and the image characteristic: the two lowest ids in the tag's service."""
     uuids = [
         characteristic.uuid
         for service in client.services
@@ -76,6 +69,35 @@ async def write_session(
         # Before any protocol stage: reported as a `session` failure.
         raise GattMismatch(f"PICKSMART insufficient characteristics: {uuids}")
     command_uuid, image_uuid = sorted(uuids, key=lambda uuid: int(uuid[4:8], 16))[:2]
+    return command_uuid, image_uuid
+
+
+async def flash_led(
+    client: BleakClient,
+    address: str,
+    rgb: tuple[int, int, int],
+    interval_ms: int,
+    duration_s: int,
+    *,
+    trace: SessionTrace,
+) -> None:
+    """Start the LED flash on a connected tag."""
+    command_uuid, image_uuid = find_characteristics(client)
+    session = PickSmartSession(client, command_uuid, image_uuid, address)
+    await session.flash_led(rgb, interval_ms, duration_s, trace=trace)
+
+
+async def write_session(
+    client: BleakClient,
+    address: str,
+    preset: DevicePreset,
+    prepared: Awaitable[bytes],
+    *,
+    pacing_s: float = 0.0,
+    trace: SessionTrace,
+) -> WriteResult:
+    """Find the command and image characteristics, then send the payload."""
+    command_uuid, image_uuid = find_characteristics(client)
     session = PickSmartSession(client, command_uuid, image_uuid, address, pacing_s=pacing_s)
     quicklz = preset.extra.get("encoding") == "quicklz"
     return await session.send(await prepared, quicklz=quicklz, trace=trace)
@@ -119,22 +141,58 @@ class PickSmartSession:
             await self._send_parts(replies, payload, part, trace, pacing=pacing)
         return WriteResult(success=True)
 
-    async def _open(
-        self, replies: Notifications, size: int, quicklz: bool, trace: SessionTrace
-    ) -> int:
-        """START (probed), SIZE, IMAGE; returns the first part the tag asks for."""
+    async def flash_led(
+        self,
+        rgb: tuple[int, int, int],
+        interval_ms: int,
+        duration_s: int,
+        *,
+        trace: SessionTrace | None = None,
+    ) -> None:
+        """Send the LED frame; the tag answers by echoing it.
+
+        Like START, the first command after subscribing may be dropped and a
+        dropped one is never answered, so probe on a short timeout. Resending
+        is safe: a new LED frame replaces the previous one.
+        """
+        if trace is None:
+            trace = SessionTrace()
+        frame = led_command(*rgb, interval_ms, duration_s)
+        trace.note(settle_s=NOTIFY_SETTLE_S)
+        async with Notifications(self.client, self.command_uuid, settle=NOTIFY_SETTLE_S) as replies:
+            with trace.timed(STAGE_HANDSHAKE):
+                reply = await self._probe(
+                    replies, frame, "LED", "the LED command", trace, "led_probes"
+                )
+        if reply != frame:
+            raise PickSmartError(f"Unexpected LED response: {reply.hex()}")
+
+    async def _probe(
+        self,
+        replies: Notifications,
+        frame: bytes,
+        step: str,
+        label: str,
+        trace: SessionTrace,
+        probes_note: str,
+    ) -> bytes:
+        """Send `frame` until the tag answers, probing on a short timeout.
+
+        A tag may drop the first command after the subscription, and a dropped
+        one is never answered. Resending is safe for START and the LED frame
+        (a new LED frame replaces the previous one).
+        """
         for probe in range(1, START_PROBE_ATTEMPTS + 1):
-            trace.note(start_probes=probe)
+            trace.note(**{probes_note: probe})
             try:
-                reply = await self._ask(
+                return await self._ask(
                     replies,
                     self.command_uuid,
-                    start_command(),
-                    "START",
+                    frame,
+                    step,
                     START_PROBE_TIMEOUT_S,
                     write_timeout=REPLY_TIMEOUT_S,  # a slow write is not a silent tag
                 )
-                break
             except WriteTimeout:
                 # The write itself never returned: the adapter or proxy, not a
                 # tag that has not woken yet. Probing again would only hang
@@ -144,18 +202,26 @@ class PickSmartSession:
                 if probe == START_PROBE_ATTEMPTS:
                     raise NotificationTimeout(
                         START_PROBE_TIMEOUT_S,
-                        step="START",
+                        step=step,
                         message=(
-                            f"No response from tag to START after {probe} probes "
+                            f"No response from tag to {label} after {probe} probes "
                             f"({START_PROBE_TIMEOUT_S:g}s each)"
                         ),
                     ) from None
                 _LOGGER.debug(
-                    "%s: START unanswered (%d/%d), resending",
+                    "%s: %s unanswered (%d/%d), resending",
                     self.address,
+                    step,
                     probe,
                     START_PROBE_ATTEMPTS,
                 )
+        raise AssertionError("START_PROBE_ATTEMPTS is at least 1")  # pragma: no cover
+
+    async def _open(
+        self, replies: Notifications, size: int, quicklz: bool, trace: SessionTrace
+    ) -> int:
+        """START (probed), SIZE, IMAGE; returns the first part the tag asks for."""
+        reply = await self._probe(replies, start_command(), "START", "START", trace, "start_probes")
         if not is_start_reply(reply):
             raise PickSmartError(f"Unexpected start response: {reply.hex()}")
 

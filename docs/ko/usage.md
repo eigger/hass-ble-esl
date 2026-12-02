@@ -4,7 +4,7 @@
 
 > 영어 문서가 기준입니다. 내용이 다르면 [영어 원문](../usage.md)을 따릅니다.
 
-README에 있던 사용 관련 상세 내용을 모은 문서입니다: e-paper 태그를 쓰는 이유, 첫 레이아웃 쓰기, 비주얼 에디터, 두 액션, 통합구성요소 옵션, imagespec 렌더러 위에 이 통합구성요소가 더하는 것. 액션·응답·엔티티 전체 레퍼런스는 [actions.md](../actions.md)(영어), Bluetooth 설정은 [bluetooth.md](bluetooth.md)에 있습니다.
+README에 있던 사용 관련 상세 내용을 모은 문서입니다: e-paper 태그를 쓰는 이유, 첫 레이아웃 쓰기, 비주얼 에디터, 액션, 통합구성요소 옵션, imagespec 렌더러 위에 이 통합구성요소가 더하는 것. 액션·응답·엔티티 전체 레퍼런스는 [actions.md](../actions.md)(영어), Bluetooth 설정은 [bluetooth.md](bluetooth.md)에 있습니다.
 
 ## 왜 e-paper 태그인가?
 
@@ -49,7 +49,7 @@ data:
 
 ## 액션
 
-두 액션 모두 표준 `target:`(태그 기기, 그 엔티티, 또는 태그가 속한 구역/층/레이블)을 받고 대상마다 차례로 씁니다.
+`write`와 `write_guarded`는 표준 `target:`(태그 기기, 그 엔티티, 또는 태그가 속한 구역/층/레이블)을 받고 대상마다 차례로 씁니다. 세 번째 액션 `ble_esl.flash_led`는 PickSmart(Gicisky) 태그의 LED를 깜박여 태그를 찾게 해 주며, `write`와 달리 관리자 전용이 아닙니다. [actions.md](../actions.md#ble_eslflash_led)(영어)를 참고하세요.
 
 | 액션 | 용도 |
 |---|---|
@@ -64,7 +64,7 @@ data:
 | `dry_run` | `false` | **Preview Content**에 렌더링만 |
 | `debounce_override_ms` | 옵션 값 | `write_guarded` 전용: 이 호출의 디바운스를 덮어씀 (`0` = 즉시) |
 
-두 액션 모두 `response_variable`로 태그별 결과를 돌려줄 수 있습니다. 전체 레퍼런스 — 사진·차트 디더링, 회전, 응답 데이터, 태그별 엔티티, 폰트: **[actions.md](../actions.md)** (영어).
+`write`와 `write_guarded`는 `response_variable`로 태그별 결과를 돌려줄 수 있습니다. 전체 레퍼런스 — 사진·차트 디더링, 회전, 응답 데이터, 태그별 엔티티, 폰트: **[actions.md](../actions.md)** (영어).
 
 ## 옵션
 
@@ -92,7 +92,7 @@ data:
 | **Prevent Duplicate Send** | 무시 | 적용 (`duplicate`) |
 | **Debounce Delay** | 무시 | 적용 (`scheduled`) |
 
-새 요청으로 대체되었거나 설정 항목이 언로드된 쓰기는 두 액션 모두에서 버려집니다(`dropped`).
+새 요청으로 대체되었거나 설정 항목이 언로드된 쓰기는 두 쓰기 액션 모두에서 버려집니다(`dropped`).
 
 ## 페이로드와 렌더링
 

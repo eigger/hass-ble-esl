@@ -47,6 +47,24 @@
           "description": "Override the configured debounce delay for this call (0 = immediate)."
         }
       }
+    },
+    "flash_led": {
+      "name": "Flash LED",
+      "description": "Flash the LED of a tag, for example to find it. Only tags that have an LED (PickSmart / Gicisky) support it. Never touches the display or the write sensors.",
+      "fields": {
+        "rgb_color": {
+          "name": "Color",
+          "description": "Flash color as [r, g, b], 0-255. Each channel is only on (128 and up) or off, so there are 7 colors plus white. Default: white."
+        },
+        "interval_ms": {
+          "name": "Interval",
+          "description": "Time between flashes in milliseconds (100-65535). Default: 500."
+        },
+        "duration_s": {
+          "name": "Duration",
+          "description": "How long the LED flashes in seconds (1-3600). Default: 10."
+        }
+      }
     }
   },
   "entity": {

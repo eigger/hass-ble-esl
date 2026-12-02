@@ -47,6 +47,24 @@
           "description": "Überschreibt die konfigurierte Entprellverzögerung für diesen Aufruf (0 = sofort)."
         }
       }
+    },
+    "flash_led": {
+      "name": "LED blinken lassen",
+      "description": "Lässt die LED eines Tags blinken, z. B. um es zu finden. Nur Tags mit LED (PickSmart / Gicisky) werden unterstützt. Berührt weder das Display noch die Schreib-Sensoren.",
+      "fields": {
+        "rgb_color": {
+          "name": "Farbe",
+          "description": "Blinkfarbe als [r, g, b], 0-255. Jeder Kanal ist nur an (ab 128) oder aus: 7 Farben plus Weiß. Standard: Weiß."
+        },
+        "interval_ms": {
+          "name": "Intervall",
+          "description": "Zeit zwischen den Blitzen in Millisekunden (100-65535). Standard: 500."
+        },
+        "duration_s": {
+          "name": "Dauer",
+          "description": "Wie lange die LED blinkt, in Sekunden (1-3600). Standard: 10."
+        }
+      }
     }
   },
   "entity": {

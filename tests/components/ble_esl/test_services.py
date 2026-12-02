@@ -14,6 +14,7 @@ from threading import Event
 import time
 from unittest.mock import patch
 
+from bleak.backends.device import BLEDevice
 from blesession import (
     Attempt,
     AttemptTimedOut,
@@ -24,6 +25,7 @@ from blesession import (
     NotificationTimeout,
     SessionDropped,
     SessionTrace,
+    Unreachable,
     WriteTimeout,
     generic_cause,
 )
@@ -34,6 +36,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 import voluptuous as vol
 
+from custom_components.ble_esl import esl_ble, services as svc
 from custom_components.ble_esl.const import (
     CONF_PREVENT_DUPLICATE_SEND,
     CONF_RETRY_COUNT,
@@ -1948,3 +1951,247 @@ def test_a_retry_after_a_transfer_failure_books_pacing_a_final_error_does_not() 
 def test_a_timed_out_attempt_is_not_retried() -> None:
     attempt = Attempt(number=1, trace=SessionTrace(), error=AttemptTimedOut(600), timed_out=True)
     assert _retry(attempt) is False
+
+
+# ── ble_esl.flash_led ────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def led_tag(tag_writer):
+    """The WOLINK test tag, given an LED and a stubbed flash_led hook."""
+    import dataclasses
+    from unittest.mock import AsyncMock
+
+    from custom_components.ble_esl.esl_ble.wolink import WolinkProtocol
+
+    flash = AsyncMock()
+    with (
+        patch.object(
+            WolinkProtocol,
+            "capabilities",
+            dataclasses.replace(WolinkProtocol.capabilities, led=True),
+        ),
+        patch.object(WolinkProtocol, "flash_led", flash),
+    ):
+        yield flash
+
+
+async def flash(hass: HomeAssistant, target, **data) -> None:
+    """`target` is a device id or a list of them."""
+    await hass.services.async_call(
+        DOMAIN, "flash_led", {"device_id": target, **data}, blocking=True
+    )
+
+
+async def test_flash_led_defaults_to_white_every_500ms_for_10s(
+    hass: HomeAssistant, wolink_entry, led_tag
+) -> None:
+    await flash(hass, device_id_of(hass))
+
+    led_tag.assert_awaited_once()
+    assert led_tag.await_args.kwargs["rgb"] == (255, 255, 255)
+    assert led_tag.await_args.kwargs["interval_ms"] == 500
+    assert led_tag.await_args.kwargs["duration_s"] == 10
+
+
+async def test_flash_led_rounds_each_channel_to_on_or_off(
+    hass: HomeAssistant, wolink_entry, led_tag
+) -> None:
+    await flash(hass, device_id_of(hass), rgb_color=[200, 127, 0], interval_ms=250, duration_s=5)
+
+    kwargs = led_tag.await_args.kwargs
+    assert kwargs["rgb"] == (255, 0, 0)
+    assert (kwargs["interval_ms"], kwargs["duration_s"]) == (250, 5)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"rgb_color": [127, 0, 0]},  # rounds to black
+        {"rgb_color": [0, 0, 0]},
+        {"rgb_color": [256, 0, 0]},
+        {"rgb_color": [255, 0]},
+        {"interval_ms": 99},
+        {"interval_ms": 65536},
+        {"duration_s": 0},
+        {"duration_s": 3601},
+    ],
+)
+async def test_flash_led_rejects_invalid_fields(
+    hass: HomeAssistant, wolink_entry, led_tag, data
+) -> None:
+    with pytest.raises(vol.Invalid):
+        await flash(hass, device_id_of(hass), **data)
+    led_tag.assert_not_awaited()
+
+
+async def test_flash_led_refuses_a_protocol_without_an_led(
+    hass: HomeAssistant, wolink_entry, tag_writer
+) -> None:
+    with pytest.raises(HomeAssistantError, match=r"Zhsunyco .*no LED support"):
+        await flash(hass, device_id_of(hass))
+    tag_writer.write_prepared.assert_not_awaited()
+
+
+async def test_flash_led_reports_a_tag_in_no_radios_range(
+    hass: HomeAssistant, wolink_entry, tag_writer, led_tag
+) -> None:
+    """An unreachable tag fails inside its own attempts, like a write does."""
+    tag_writer.available = False
+    with pytest.raises(HomeAssistantError, match=r"Zhsunyco .*No connectable radio"):
+        await flash(hass, device_id_of(hass))
+    led_tag.assert_not_awaited()
+
+
+OTHER = "66:66:54:20:00:56"
+
+
+async def second_tag(hass: HomeAssistant, *, led: bool = True):
+    """A second WOLINK entry; `led=False` gives it a protocol without an LED."""
+    entry = await setup_entry(hass, address=OTHER)
+    if not led:
+        entry.runtime_data.protocol = esl_ble.get("etag")
+    return entry
+
+
+async def test_flash_led_skips_targets_without_an_led(
+    hass: HomeAssistant, wolink_entry, led_tag
+) -> None:
+    await second_tag(hass, led=False)
+
+    await flash(hass, [device_id_of(hass), device_id_of(hass, OTHER)])
+
+    led_tag.assert_awaited_once()
+    assert led_tag.await_args.args[0].address == "66:66:54:20:00:55"
+
+
+async def test_flash_led_with_only_unsupported_targets_is_an_error(
+    hass: HomeAssistant, wolink_entry, led_tag
+) -> None:
+    entry = await second_tag(hass, led=False)
+    wolink_entry.runtime_data.protocol = esl_ble.get("etag")
+
+    with pytest.raises(HomeAssistantError, match="no LED support") as info:
+        await flash(hass, [device_id_of(hass), device_id_of(hass, OTHER)])
+
+    assert wolink_entry.title in str(info.value) and entry.title in str(info.value)
+    led_tag.assert_not_awaited()
+
+
+async def test_flash_led_one_unreachable_tag_does_not_stop_the_other(
+    hass: HomeAssistant, wolink_entry, led_tag
+) -> None:
+    entry = await second_tag(hass)
+
+    def fake_ble_device(hass, address, **kwargs):
+        if address == OTHER:
+            raise Unreachable(address)
+        return BLEDevice(address, "WOLINK", {})
+
+    with (
+        patch.object(svc, "ble_device_or_raise", fake_ble_device),
+        pytest.raises(HomeAssistantError, match="No connectable radio") as info,
+    ):
+        await flash(hass, [device_id_of(hass), device_id_of(hass, OTHER)])
+
+    assert entry.title in str(info.value) and wolink_entry.title not in str(info.value)
+    led_tag.assert_awaited_once()
+    assert led_tag.await_args.args[0].address == "66:66:54:20:00:55"
+
+
+async def test_flash_led_programming_errors_carry_the_other_failures(
+    hass: HomeAssistant, wolink_entry, led_tag
+) -> None:
+    await second_tag(hass)
+    led_tag.side_effect = DeviceError("link lost")
+    real = svc.run_attempts
+
+    async def run_attempts(attempt_fn, **kwargs):
+        if OTHER in kwargs["name"]:
+            raise KeyError("bug")  # a programming error, not an attempt failure
+        return await real(attempt_fn, **kwargs)
+
+    with (
+        patch.object(svc, "run_attempts", run_attempts),
+        pytest.raises(KeyError) as info,
+    ):
+        await flash(hass, [device_id_of(hass), device_id_of(hass, OTHER)])
+
+    assert any("Other targets failed" in note for note in info.value.__notes__)
+
+
+async def test_flash_led_leaves_a_tag_unloaded_while_it_waited(
+    hass: HomeAssistant, wolink_entry, led_tag
+) -> None:
+    data = wolink_entry.runtime_data
+    async with data.write_serial:
+        task = hass.async_create_task(flash(hass, device_id_of(hass)))
+        await asyncio.sleep(0.05)
+        data.lifecycle_generation += 1  # what unloading the entry does
+    await task  # quietly
+
+    led_tag.assert_not_awaited()
+
+
+async def test_flash_led_retries_once_then_reports_the_failure(
+    hass: HomeAssistant, wolink_entry, led_tag
+) -> None:
+    led_tag.side_effect = [DeviceError("link lost"), None]
+    await flash(hass, device_id_of(hass))
+    assert led_tag.await_count == 2
+
+    led_tag.reset_mock()
+    led_tag.side_effect = DeviceError("link lost")
+    with pytest.raises(HomeAssistantError, match=r"after 2 attempts: link lost"):
+        await flash(hass, device_id_of(hass))
+    assert led_tag.await_count == 2
+
+
+async def test_flash_led_is_not_a_write(
+    hass: HomeAssistant, wolink_entry, led_tag, tag_writer
+) -> None:
+    """No write report, no failure count, no write guard, no image."""
+    data = wolink_entry.runtime_data
+    led_tag.side_effect = DeviceError("link lost")
+    with pytest.raises(HomeAssistantError):
+        await flash(hass, device_id_of(hass))
+    led_tag.side_effect = None
+    await flash(hass, device_id_of(hass))
+
+    assert data.reports.last is None and data.reports.sessions == 0
+    assert sensor(hass, "failure_count") == "0"
+    assert hass.states.get(f"image.zhsunyco_{IDENT}_last_updated_content").state == "unknown"
+    tag_writer.write_prepared.assert_not_awaited()
+
+
+async def test_flash_led_waits_for_a_running_write(
+    hass: HomeAssistant, wolink_entry, led_tag
+) -> None:
+    """It takes the tag's write_serial and the BLE lock like an image write."""
+    data = wolink_entry.runtime_data
+    async with data.write_serial:
+        task = hass.async_create_task(flash(hass, device_id_of(hass)))
+        await asyncio.sleep(0.05)
+        led_tag.assert_not_awaited()
+    await task
+    led_tag.assert_awaited_once()
+
+    async with hass.data[DATA_LOCK]:
+        task = hass.async_create_task(flash(hass, device_id_of(hass)))
+        await asyncio.sleep(0.05)
+        assert led_tag.await_count == 1
+    await task
+    assert led_tag.await_count == 2
+
+
+async def test_flash_led_works_while_the_write_lock_switch_is_on(
+    hass: HomeAssistant, wolink_entry, led_tag
+) -> None:
+    await hass.services.async_call(
+        "switch",
+        "turn_on",
+        {"entity_id": f"switch.zhsunyco_{IDENT}_write_lock"},
+        blocking=True,
+    )
+    await flash(hass, device_id_of(hass))
+    led_tag.assert_awaited_once()

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.2
+
+### Added
+
+- **`ble_esl.flash_led` action** flashes a tag's LED, for example to find it: `rgb_color` (default white), `interval_ms` (100-65535, default 500) and `duration_s` (1-3600, default 10). Supported on PickSmart (Gicisky) tags, tested on a 2.9" BWRY; other tags are skipped. Each colour channel is only on or off (128 and up is on), so there are seven colours plus white. It is not a write: it leaves the display, the write sensors and the **Write Lock** alone, waits for an image write on the same tag, and is not admin-only (#389).
+
 ## 2.0.1
 
 ### Changed

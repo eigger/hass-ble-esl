@@ -113,6 +113,8 @@ class Capabilities:
     session_battery: bool
     session_temperature: bool
     palettes: tuple[str, ...]
+    led: bool = False
+    """The tag can flash its LED on request (see EslProtocol.flash_led)."""
 
 
 @dataclass
@@ -148,6 +150,22 @@ class WriteRefused(DeviceError):
     blesession's `default_retry_if` stops at it."""
 
     retryable = False
+
+
+class FeatureUnsupported(DeviceError):
+    """The tag's protocol does not implement the requested action.
+    Not worth retrying: `retryable` is False."""
+
+    retryable = False
+
+
+def led_channels(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Each LED colour channel is only on or off: 128 and up is on (255), below is off (0).
+
+    That makes seven colours plus white; all three off is black, i.e. no light.
+    """
+    r, g, b = (255 if channel >= 128 else 0 for channel in rgb)
+    return (r, g, b)
 
 
 def battery_percent(volts: float, min_v: float, max_v: float) -> int:
@@ -286,6 +304,7 @@ class EslProtocol(ABC):
         refine_preset()   when the advertisement identifies the model
         write_prepared()  to refuse before connecting (raise WriteRefused; see XTE)
         read_status()     status query without a write
+        flash_led()       flash the tag's LED (set capabilities.led = True too)
 
     presets() / preset_for() / supported() / create_parser() / brand are
     derived from the class attributes and should not be overridden.
@@ -473,3 +492,22 @@ class EslProtocol(ABC):
     async def read_status(self, ble_device: BLEDevice, preset: DevicePreset) -> WriteResult:
         """Optional status query without writing an image."""
         return WriteResult(success=False, error="not supported")
+
+    async def flash_led(
+        self,
+        ble_device: BLEDevice,
+        preset: DevicePreset,
+        *,
+        rgb: tuple[int, int, int],
+        interval_ms: int,
+        duration_s: int,
+        trace: SessionTrace | None = None,
+    ) -> None:
+        """Flash the tag's LED. Optional: a protocol with `capabilities.led` overrides it.
+
+        `rgb` has each channel already on (255) or off (0), see led_channels();
+        the flash repeats every `interval_ms` for `duration_s`. Connect with
+        ble_session() like write_prepared() and raise on any failure. The
+        default raises FeatureUnsupported.
+        """
+        raise FeatureUnsupported(f"{self.label} tags cannot flash an LED")

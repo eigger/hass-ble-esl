@@ -89,6 +89,23 @@ class _Protocol(EslProtocol):
         return WriteResult(success=True)
 
 
+def test_flash_led_is_unsupported_by_default():
+    from custom_components.ble_esl.esl_ble.base import FeatureUnsupported
+
+    protocol = _Protocol()
+    assert protocol.capabilities.led is False
+    with pytest.raises(FeatureUnsupported, match="T tags cannot flash an LED") as info:
+        asyncio.run(
+            protocol.flash_led(None, PRESET, rgb=(255, 255, 255), interval_ms=500, duration_s=10)
+        )
+    assert info.value.retryable is False
+
+
+def test_picksmart_declares_led_support():
+    assert esl_ble.get("picksmart").capabilities.led is True
+    assert not [p.id for p in esl_ble.all_protocols() if p.id != "picksmart" and p.capabilities.led]
+
+
 def test_protocol_declarative_defaults():
     protocol = _Protocol()
     assert protocol.presets() is _Protocol.PRESETS

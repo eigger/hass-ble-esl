@@ -1,12 +1,12 @@
 # Actions, entities and fonts
 
-Reference for the two actions this integration registers, the data they return, the entities each tag exposes, and font lookup. For what goes inside `payload:` see [imagespec](https://github.com/eigger/imagespec); for a first write see the [README](../README.md#quick-start).
+Reference for the actions this integration registers (`write`, `write_guarded` and `flash_led`), the data they return, the entities each tag exposes, and font lookup. For what goes inside `payload:` see [imagespec](https://github.com/eigger/imagespec); for a first write see the [README](../README.md#quick-start).
 
 ## Actions
 
 > **Admin only.** `write` and `write_guarded` can only be called by administrators (or by automations and scripts started without a user, such as time or state triggers). `dlimg` reads local image files and fetches URLs with Home Assistant's own access, and the rendered result is shown in the preview image entities, so a non-admin user must not be able to supply a payload. For a dashboard button used by non-admins, trigger an automation (for example from an `input_button` press) and call `ble_esl.write` inside it.
 
-Both actions take a standard `target:`: a BLE ESL device, any of its entities, or an area/floor/label containing one. Several tags can be targeted in one call; they are written one at a time (one BLE attempt holds the radio at a time; a tag that has to retry lets the others go first) and failures are reported together at the end. The examples below use `device_id`.
+`write` and `write_guarded` take a standard `target:`: a BLE ESL device, any of its entities, or an area/floor/label containing one. Several tags can be targeted in one call; they are written one at a time (one BLE attempt holds the radio at a time; a tag that has to retry lets the others go first) and failures are reported together at the end. The examples below use `device_id`.
 
 ### `ble_esl.write`
 
@@ -209,9 +209,38 @@ data:
 | `ble_esl.write` | Always send (except explicit `dry_run`) |
 | `ble_esl.write_guarded` | Automations that fire often; skip duplicates and coalesce rapid updates |
 
+### `ble_esl.flash_led`
+
+Flashes a tag's LED, for example to find it. It is not a write: it never touches the display, the *Last Write* / failure / duration sensors or the **Write Lock** switch, and a flashing LED is harmless, so (unlike `write`) any user may call it. It waits for an image write that is running on the same tag and never runs alongside one.
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `rgb_color` | `[255, 255, 255]` | `[r, g, b]`, 0-255 |
+| `interval_ms` | `500` | time between flashes, 100-65535 |
+| `duration_s` | `10` | how long it flashes, 1-3600 |
+
+Each colour channel is only on or off: a value of 128 or more is on, anything below is off. That gives seven colours plus white (red, green, blue, yellow, cyan, magenta, white); `[255, 128, 0]` flashes yellow, not orange. A colour that rounds to black (all channels below 128) is rejected. A new call replaces a flash that is still running.
+
+Supported: PickSmart (Gicisky) tags, tested on a 2.9" BWRY. Like every action it takes a standard `target:`; tags whose protocol has no LED are skipped, and the call fails only when no targeted tag has one (the error names them). With several targets they flash one connection at a time; a tag that fails, including one no Bluetooth adapter or proxy currently sees, does not stop the others, and the failures are reported together at the end.
+
+```yaml
+# "Find my tag": a script, or a dashboard button
+script:
+  find_office_tag:
+    alias: Find the office tag
+    sequence:
+      - action: ble_esl.flash_led
+        target:
+          device_id: YOUR_DEVICE_ID
+        data:
+          rgb_color: [255, 0, 0]
+          interval_ms: 300
+          duration_s: 30
+```
+
 ### Response data
 
-Both actions can return what happened to each target. Ask for it with `response_variable`; the result is a map keyed by device id:
+`write` and `write_guarded` can return what happened to each target (`flash_led` returns nothing). Ask for it with `response_variable`; the result is a map keyed by device id:
 
 ```yaml
 - action: ble_esl.write

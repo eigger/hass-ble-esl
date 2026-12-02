@@ -47,6 +47,24 @@
           "description": "僅本次呼叫覆寫已設定的防彈跳延遲（0 = 立即）。"
         }
       }
+    },
+    "flash_led": {
+      "name": "閃爍 LED",
+      "description": "讓標籤的 LED 閃爍，例如用於找到標籤。僅支援具備 LED 的標籤（PickSmart / Gicisky）。不會影響顯示器或寫入感測器。",
+      "fields": {
+        "rgb_color": {
+          "name": "顏色",
+          "description": "閃爍顏色，格式為 [r, g, b]，0-255。每個通道只有開（128 以上）或關，因此有 7 種顏色加白色。預設：白色。"
+        },
+        "interval_ms": {
+          "name": "間隔",
+          "description": "兩次閃爍之間的時間，單位毫秒（100-65535）。預設：500。"
+        },
+        "duration_s": {
+          "name": "持續時間",
+          "description": "LED 閃爍的時長，單位秒（1-3600）。預設：10。"
+        }
+      }
     }
   },
   "entity": {

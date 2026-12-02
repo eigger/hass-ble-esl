@@ -47,6 +47,24 @@
           "description": "Substitui o atraso de debounce configurado para esta chamada (0 = imediato)."
         }
       }
+    },
+    "flash_led": {
+      "name": "Piscar LED",
+      "description": "Faz o LED de uma etiqueta piscar, por exemplo para encontrá-la. Só etiquetas com LED (PickSmart / Gicisky) são compatíveis. Não mexe no display nem nos sensores de escrita.",
+      "fields": {
+        "rgb_color": {
+          "name": "Cor",
+          "description": "Cor do piscar como [r, g, b], 0-255. Cada canal fica apenas ligado (a partir de 128) ou desligado: 7 cores mais branco. Padrão: branco."
+        },
+        "interval_ms": {
+          "name": "Intervalo",
+          "description": "Tempo entre piscadas em milissegundos (100-65535). Padrão: 500."
+        },
+        "duration_s": {
+          "name": "Duração",
+          "description": "Por quanto tempo o LED pisca, em segundos (1-3600). Padrão: 10."
+        }
+      }
     }
   },
   "entity": {

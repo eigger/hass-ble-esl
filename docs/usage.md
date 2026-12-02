@@ -2,7 +2,7 @@
 
 **English** | **[한국어](ko/usage.md)**
 
-This page collects the usage details that used to live in the README: why e-paper tags, writing a first layout, the visual editor, the two actions, the integration options and what the integration adds on top of the imagespec renderer. The full action, response and entity reference is in [actions.md](actions.md); Bluetooth setup is in [bluetooth.md](bluetooth.md).
+This page collects the usage details that used to live in the README: why e-paper tags, writing a first layout, the visual editor, the actions, the integration options and what the integration adds on top of the imagespec renderer. The full action, response and entity reference is in [actions.md](actions.md); Bluetooth setup is in [bluetooth.md](bluetooth.md).
 
 ## Why e-paper tags?
 
@@ -47,7 +47,7 @@ Existing YAML actions remain available. Full walkthrough: **[Designer guide](des
 
 ## Actions
 
-Both actions take a standard `target:` (a tag device, one of its entities, or an area/floor/label containing tags) and write each target in turn.
+`write` and `write_guarded` take a standard `target:` (a tag device, one of its entities, or an area/floor/label containing tags) and write each target in turn. A third action, `ble_esl.flash_led`, flashes the LED of PickSmart (Gicisky) tags to find them; unlike `write` it is not admin-only. See [actions.md](actions.md#ble_eslflash_led).
 
 | Action | Use it for |
 |---|---|
@@ -62,7 +62,7 @@ Both actions take a standard `target:` (a tag device, one of its entities, or an
 | `dry_run` | `false` | Render to **Preview Content** only |
 | `debounce_override_ms` | option value | `write_guarded` only: override the debounce for this call (`0` = now) |
 
-Both actions can return a per-tag result via `response_variable`. Full reference — dithering photos and charts, rotation, response data, the entities each tag exposes, fonts: **[actions.md](actions.md)**.
+`write` and `write_guarded` can return a per-tag result via `response_variable`. Full reference — dithering photos and charts, rotation, response data, the entities each tag exposes, fonts: **[actions.md](actions.md)**.
 
 ## Options
 
@@ -90,7 +90,7 @@ These options are specific to BLE ESL; they are not Bluetooth proxy firmware set
 | **Prevent Duplicate Send** | ignored | honoured (`duplicate`) |
 | **Debounce Delay** | ignored | honoured (`scheduled`) |
 
-Both actions still drop a write that a newer request superseded or whose config entry was unloaded (`dropped`).
+Both write actions still drop a write that a newer request superseded or whose config entry was unloaded (`dropped`).
 
 ## Payload & rendering
 

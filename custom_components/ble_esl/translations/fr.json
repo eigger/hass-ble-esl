@@ -47,6 +47,24 @@
           "description": "Remplace le délai anti-rebond configuré pour cet appel (0 = immédiat)."
         }
       }
+    },
+    "flash_led": {
+      "name": "Faire clignoter la LED",
+      "description": "Fait clignoter la LED d'une étiquette, par exemple pour la retrouver. Seules les étiquettes dotées d'une LED (PickSmart / Gicisky) sont prises en charge. Ne touche ni l'écran ni les capteurs d'écriture.",
+      "fields": {
+        "rgb_color": {
+          "name": "Couleur",
+          "description": "Couleur du clignotement sous la forme [r, g, b], 0-255. Chaque canal est soit allumé (à partir de 128) soit éteint : 7 couleurs plus le blanc. Par défaut : blanc."
+        },
+        "interval_ms": {
+          "name": "Intervalle",
+          "description": "Temps entre deux clignotements en millisecondes (100-65535). Par défaut : 500."
+        },
+        "duration_s": {
+          "name": "Durée",
+          "description": "Durée du clignotement en secondes (1-3600). Par défaut : 10."
+        }
+      }
     }
   },
   "entity": {

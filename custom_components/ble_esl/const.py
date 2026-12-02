@@ -12,6 +12,7 @@ DOMAIN = "ble_esl"
 
 SERVICE_WRITE = "write"
 SERVICE_WRITE_GUARDED = "write_guarded"
+SERVICE_FLASH_LED = "flash_led"
 
 #: hass.data key of the single asyncio.Lock that serialises BLE writes across
 #: all tags (one transfer at a time per HA instance).
