@@ -115,7 +115,8 @@ class Capabilities:
     session_temperature: bool
     palettes: tuple[str, ...]
     led: bool = False
-    """The tag can flash its LED on request (see EslProtocol.flash_led)."""
+    """The protocol can flash an LED (see EslProtocol.flash_led). Whether a given
+    model has one is EslProtocol.has_led(preset)."""
 
 
 @dataclass(frozen=True)
@@ -325,6 +326,7 @@ class EslProtocol(ABC):
         write_prepared()  to refuse before connecting (raise WriteRefused; see XTE)
         read_status()     status query without a write
         flash_led()       flash the tag's LED (set capabilities.led = True too)
+        has_led()         when only some models have an LED
         after_write()     flash the LED inside the write's own connection
 
     presets() / preset_for() / supported() / create_parser() / brand are
@@ -410,6 +412,15 @@ class EslProtocol(ABC):
         return self.parser_cls(preset=preset)
 
     # ── Hooks ────────────────────────────────────────────────────────────
+
+    def has_led(self, preset: DevicePreset) -> bool:
+        """Whether this model can flash its LED. Default: the protocol's capability.
+
+        Override to narrow it to the models where the LED command is known to
+        work: a tag whose firmware ignores the command never answers it, so a
+        flash on it only times out.
+        """
+        return self.capabilities.led
 
     def refine_preset(self, preset: DevicePreset, info: AdvertisementInfo | None) -> DevicePreset:
         """Refine preset using advertisement info (e.g. firmware quirks). Default is identity."""
@@ -510,8 +521,10 @@ class EslProtocol(ABC):
         own, so a failure does not mark the write's trace, and a bound of
         its own, so a stuck LED cannot use up the attempt's time.
         """
-        if not self.capabilities.led:
-            _LOGGER.debug("%s: %s tags have no LED, not flashing", address, self.label)
+        if not self.has_led(preset):
+            _LOGGER.debug(
+                "%s: %s %s has no LED, not flashing", address, self.label, preset.display_name
+            )
             result.led = "unsupported"
             trace.note(led="unsupported")
             return
@@ -547,7 +560,7 @@ class EslProtocol(ABC):
     ) -> None:
         """Optional: flash the LED over the write's open link, after it succeeded.
 
-        Only called for a protocol with `capabilities.led` and only when the
+        Only called for a model with has_led(preset) and only when the
         write asked for it. Raise on failure; the caller turns that into a
         warning, not a failed write. The default raises FeatureUnsupported (a
         protocol that sets `capabilities.led` must implement this), which the

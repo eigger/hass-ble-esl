@@ -22,7 +22,7 @@
         },
         "led": {
           "name": "Parpadeo del LED",
-          "description": "Hace parpadear el LED de la etiqueta tras escribir la imagen, en la misma conexión (solo PickSmart / Gicisky; las demás solo escriben). Campos: rgb_color, interval_ms, duration_s; {} parpadea en blanco cada 500 ms durante 10 s. Un fallo del LED nunca hace fallar la escritura, y una escritura omitida (duplicada, bloqueada) no parpadea."
+          "description": "Hace parpadear el LED de la etiqueta tras escribir la imagen, en la misma conexión (solo PickSmart / Gicisky BWRY; las demás solo escriben). Campos: rgb_color, interval_ms, duration_s; {} parpadea en blanco cada 500 ms durante 10 s. Un fallo del LED nunca hace fallar la escritura, y una escritura omitida (duplicada, bloqueada) no parpadea."
         }
       }
     },
@@ -48,7 +48,7 @@
         },
         "led": {
           "name": "Parpadeo del LED",
-          "description": "Hace parpadear el LED de la etiqueta tras escribir la imagen, en la misma conexión (solo PickSmart / Gicisky; las demás solo escriben). Campos: rgb_color, interval_ms, duration_s; {} parpadea en blanco cada 500 ms durante 10 s. Un fallo del LED nunca hace fallar la escritura, y una escritura omitida (duplicada, bloqueada) no parpadea."
+          "description": "Hace parpadear el LED de la etiqueta tras escribir la imagen, en la misma conexión (solo PickSmart / Gicisky BWRY; las demás solo escriben). Campos: rgb_color, interval_ms, duration_s; {} parpadea en blanco cada 500 ms durante 10 s. Un fallo del LED nunca hace fallar la escritura, y una escritura omitida (duplicada, bloqueada) no parpadea."
         },
         "debounce_override_ms": {
           "name": "Anular antirrebote",
@@ -58,7 +58,7 @@
     },
     "flash_led": {
       "name": "Parpadear LED",
-      "description": "Hace parpadear el LED de una etiqueta, por ejemplo para encontrarla. Solo lo admiten las etiquetas con LED (PickSmart / Gicisky). No toca la pantalla ni los sensores de escritura.",
+      "description": "Hace parpadear el LED de una etiqueta, por ejemplo para encontrarla. Solo lo admiten las etiquetas con LED (PickSmart / Gicisky BWRY). No toca la pantalla ni los sensores de escritura.",
       "fields": {
         "rgb_color": {
           "name": "Color",

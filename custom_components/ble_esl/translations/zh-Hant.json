@@ -22,7 +22,7 @@
         },
         "led": {
           "name": "LED 閃爍",
-          "description": "寫入影像後在同一連線中讓標籤的 LED 閃爍（僅 PickSmart / Gicisky；其他標籤只寫入）。欄位：rgb_color、interval_ms、duration_s；{} 表示白色每 500 毫秒閃爍一次，持續 10 秒。LED 失敗不會導致寫入失敗，被略過的寫入（重複、已鎖定）不會閃爍。"
+          "description": "寫入影像後在同一連線中讓標籤的 LED 閃爍（僅 PickSmart / Gicisky BWRY；其他標籤只寫入）。欄位：rgb_color、interval_ms、duration_s；{} 表示白色每 500 毫秒閃爍一次，持續 10 秒。LED 失敗不會導致寫入失敗，被略過的寫入（重複、已鎖定）不會閃爍。"
         }
       }
     },
@@ -48,7 +48,7 @@
         },
         "led": {
           "name": "LED 閃爍",
-          "description": "寫入影像後在同一連線中讓標籤的 LED 閃爍（僅 PickSmart / Gicisky；其他標籤只寫入）。欄位：rgb_color、interval_ms、duration_s；{} 表示白色每 500 毫秒閃爍一次，持續 10 秒。LED 失敗不會導致寫入失敗，被略過的寫入（重複、已鎖定）不會閃爍。"
+          "description": "寫入影像後在同一連線中讓標籤的 LED 閃爍（僅 PickSmart / Gicisky BWRY；其他標籤只寫入）。欄位：rgb_color、interval_ms、duration_s；{} 表示白色每 500 毫秒閃爍一次，持續 10 秒。LED 失敗不會導致寫入失敗，被略過的寫入（重複、已鎖定）不會閃爍。"
         },
         "debounce_override_ms": {
           "name": "覆寫防彈跳",
@@ -58,7 +58,7 @@
     },
     "flash_led": {
       "name": "閃爍 LED",
-      "description": "讓標籤的 LED 閃爍，例如用於找到標籤。僅支援具備 LED 的標籤（PickSmart / Gicisky）。不會影響顯示器或寫入感測器。",
+      "description": "讓標籤的 LED 閃爍，例如用於找到標籤。僅支援具備 LED 的標籤（PickSmart / Gicisky BWRY）。不會影響顯示器或寫入感測器。",
       "fields": {
         "rgb_color": {
           "name": "顏色",

@@ -22,7 +22,7 @@
         },
         "led": {
           "name": "LED 깜박임",
-          "description": "이미지를 쓴 뒤 같은 연결에서 태그의 LED를 깜박입니다(PickSmart / Gicisky만, 다른 태그는 쓰기만 함). 필드: rgb_color, interval_ms, duration_s. {}는 흰색을 500 ms 간격으로 10초 깜박입니다. LED 실패가 쓰기를 실패시키지 않으며, 건너뛴 쓰기(중복, 잠금)는 깜박이지 않습니다."
+          "description": "이미지를 쓴 뒤 같은 연결에서 태그의 LED를 깜박입니다(PickSmart / Gicisky BWRY만, 다른 태그는 쓰기만 함). 필드: rgb_color, interval_ms, duration_s. {}는 흰색을 500 ms 간격으로 10초 깜박입니다. LED 실패가 쓰기를 실패시키지 않으며, 건너뛴 쓰기(중복, 잠금)는 깜박이지 않습니다."
         }
       }
     },
@@ -48,7 +48,7 @@
         },
         "led": {
           "name": "LED 깜박임",
-          "description": "이미지를 쓴 뒤 같은 연결에서 태그의 LED를 깜박입니다(PickSmart / Gicisky만, 다른 태그는 쓰기만 함). 필드: rgb_color, interval_ms, duration_s. {}는 흰색을 500 ms 간격으로 10초 깜박입니다. LED 실패가 쓰기를 실패시키지 않으며, 건너뛴 쓰기(중복, 잠금)는 깜박이지 않습니다."
+          "description": "이미지를 쓴 뒤 같은 연결에서 태그의 LED를 깜박입니다(PickSmart / Gicisky BWRY만, 다른 태그는 쓰기만 함). 필드: rgb_color, interval_ms, duration_s. {}는 흰색을 500 ms 간격으로 10초 깜박입니다. LED 실패가 쓰기를 실패시키지 않으며, 건너뛴 쓰기(중복, 잠금)는 깜박이지 않습니다."
         },
         "debounce_override_ms": {
           "name": "디바운스 재정의",
@@ -58,7 +58,7 @@
     },
     "flash_led": {
       "name": "LED 깜박이기",
-      "description": "태그의 LED를 깜박입니다(예: 태그를 찾을 때). LED가 있는 태그(PickSmart / Gicisky)만 지원합니다. 디스플레이와 쓰기 센서에는 영향을 주지 않습니다.",
+      "description": "태그의 LED를 깜박입니다(예: 태그를 찾을 때). LED가 있는 태그(PickSmart / Gicisky BWRY)만 지원합니다. 디스플레이와 쓰기 센서에는 영향을 주지 않습니다.",
       "fields": {
         "rgb_color": {
           "name": "색상",

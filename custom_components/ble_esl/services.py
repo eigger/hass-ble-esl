@@ -1047,6 +1047,19 @@ async def _async_write_guarded(hass: HomeAssistant, service: ServiceCall) -> Ser
 # ── Flash LED ────────────────────────────────────────────────────────────
 
 
+def _entry_preset(hass: HomeAssistant, entry: BleEslConfigEntry) -> DevicePreset:
+    """The model the tag is written as (the configured one, refined by its advertisement)."""
+    data = entry.runtime_data
+    options = {**entry.data, **entry.options}
+    return resolve_preset(
+        hass, data.protocol, data.address, options.get(CONF_MODEL, DEFAULT_MODEL)
+    ).preset
+
+
+def _has_led(hass: HomeAssistant, entry: BleEslConfigEntry) -> bool:
+    return entry.runtime_data.protocol.has_led(_entry_preset(hass, entry))
+
+
 async def _flash_entry(
     hass: HomeAssistant,
     entry: BleEslConfigEntry,
@@ -1065,10 +1078,7 @@ async def _flash_entry(
     address = data.address
     generation = data.lifecycle_generation
     ble_lock: Lock = hass.data[DATA_LOCK]
-    options = {**entry.data, **entry.options}
-    preset = resolve_preset(
-        hass, data.protocol, address, options.get(CONF_MODEL, DEFAULT_MODEL)
-    ).preset
+    preset = _entry_preset(hass, entry)
 
     async def attempt(attempt: Attempt[None]) -> None:
         # Fresh handle each attempt, as the write does.
@@ -1115,11 +1125,11 @@ async def _async_flash_led(hass: HomeAssistant, service: ServiceCall) -> None:
     raised together at the end.
     """
     targets = await async_targeted_entries(hass, service)
-    capable = [entry for entry in targets if entry.runtime_data.protocol.capabilities.led]
+    capable = [entry for entry in targets if _has_led(hass, entry)]
     skipped = [entry.title for entry in targets if entry not in capable]
     if not capable:
         raise HomeAssistantError(
-            "Cannot flash the LED of " + ", ".join(skipped) + ": its protocol has no LED support"
+            "Cannot flash the LED of " + ", ".join(skipped) + ": it has no LED support"
         )
     if skipped:
         _LOGGER.debug("flash_led skips tags without an LED: %s", ", ".join(skipped))

@@ -2043,6 +2043,27 @@ async def test_flash_led_refuses_a_protocol_without_an_led(
     tag_writer.write_prepared.assert_not_awaited()
 
 
+async def test_flash_led_refuses_a_model_without_an_led(
+    hass: HomeAssistant, wolink_entry, led_tag
+) -> None:
+    """The protocol has an LED, this model does not (has_led of its preset)."""
+    from custom_components.ble_esl.esl_ble.wolink import WolinkProtocol
+
+    seen = []
+
+    def has_led(self, preset):
+        seen.append(preset.key)
+        return False
+
+    with (
+        patch.object(WolinkProtocol, "has_led", has_led),
+        pytest.raises(HomeAssistantError, match=r"Zhsunyco .*no LED support"),
+    ):
+        await flash(hass, device_id_of(hass))
+    assert seen
+    led_tag.assert_not_awaited()
+
+
 async def test_flash_led_reports_a_tag_in_no_radios_range(
     hass: HomeAssistant, wolink_entry, tag_writer, led_tag
 ) -> None:
