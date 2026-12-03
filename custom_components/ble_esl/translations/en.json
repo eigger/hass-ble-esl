@@ -22,7 +22,7 @@
         },
         "led": {
           "name": "LED flash",
-          "description": "Flash the tag's LED once the image is written, in the same connection (PickSmart / Gicisky only; other tags just write). Fields: rgb_color, interval_ms, duration_s; {} flashes white every 500 ms for 10 s. An LED failure never fails the write, and a skipped write (duplicate, locked) does not flash."
+          "description": "Flash the tag's LED once the image is written, in the same connection (PickSmart / Gicisky BWRY only; other tags just write). Fields: rgb_color, interval_ms, duration_s; {} flashes white every 500 ms for 10 s. An LED failure never fails the write, and a skipped write (duplicate, locked) does not flash."
         }
       }
     },
@@ -48,7 +48,7 @@
         },
         "led": {
           "name": "LED flash",
-          "description": "Flash the tag's LED once the image is written, in the same connection (PickSmart / Gicisky only; other tags just write). Fields: rgb_color, interval_ms, duration_s; {} flashes white every 500 ms for 10 s. An LED failure never fails the write, and a skipped write (duplicate, locked) does not flash."
+          "description": "Flash the tag's LED once the image is written, in the same connection (PickSmart / Gicisky BWRY only; other tags just write). Fields: rgb_color, interval_ms, duration_s; {} flashes white every 500 ms for 10 s. An LED failure never fails the write, and a skipped write (duplicate, locked) does not flash."
         },
         "debounce_override_ms": {
           "name": "Debounce Override",
@@ -58,7 +58,7 @@
     },
     "flash_led": {
       "name": "Flash LED",
-      "description": "Flash the LED of a tag, for example to find it. Only tags that have an LED (PickSmart / Gicisky) support it. Never touches the display or the write sensors.",
+      "description": "Flash the LED of a tag, for example to find it. Only tags that have an LED (PickSmart / Gicisky BWRY) support it. Never touches the display or the write sensors.",
       "fields": {
         "rgb_color": {
           "name": "Color",

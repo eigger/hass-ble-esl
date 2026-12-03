@@ -247,6 +247,49 @@ def test_picksmart_declares_led_support():
     assert not [p.id for p in esl_ble.all_protocols() if p.id != "picksmart" and p.capabilities.led]
 
 
+def test_picksmart_flashes_only_the_bwry_models():
+    """The LED command is known to work on the BWRY tags only: a 2.1" BWR
+    connects but never answers it."""
+    protocol = esl_ble.get("picksmart")
+    with_led = {p.key for p in protocol.presets().values() if protocol.has_led(p)}
+    assert with_led == {p.key for p in protocol.presets().values() if p.colors == "BWRY"}
+    assert {"0x002E", "0x004E"} <= with_led
+    assert "0x010B" not in with_led  # 2.1" EPD BWR
+
+
+def test_picksmart_flash_led_refuses_a_model_without_an_led(monkeypatch):
+    from custom_components.ble_esl.esl_ble.base import FeatureUnsupported
+
+    def no_connect(*args, **kwargs):
+        raise AssertionError("must not connect")
+
+    monkeypatch.setattr("custom_components.ble_esl.esl_ble.picksmart.ble_session", no_connect)
+    protocol = esl_ble.get("picksmart")
+    preset = protocol.preset_for("0x010B")
+    with pytest.raises(FeatureUnsupported, match=r'2\.1" EPD BWR tags have no LED') as info:
+        asyncio.run(
+            protocol.flash_led(None, preset, rgb=(255, 255, 255), interval_ms=500, duration_s=10)
+        )
+    assert info.value.retryable is False
+
+
+def test_a_model_without_an_led_is_unsupported_after_a_write(monkeypatch):
+    from custom_components.ble_esl.esl_ble.base import LedFlash
+
+    _fake_session(monkeypatch, [])
+
+    class SomeModels(_LedProtocol):
+        id = "tsome"
+
+        def has_led(self, preset):
+            return False
+
+    protocol = SomeModels()
+    result, trace = _write(protocol, LedFlash((255, 255, 255), 500, 10))
+    assert result.success and result.led == "unsupported"
+    assert protocol.events == ["write_session"] and trace.facts["led"] == "unsupported"
+
+
 def test_protocol_declarative_defaults():
     protocol = _Protocol()
     assert protocol.presets() is _Protocol.PRESETS

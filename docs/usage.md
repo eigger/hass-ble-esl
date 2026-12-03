@@ -47,7 +47,7 @@ Existing YAML actions remain available. Full walkthrough: **[Designer guide](des
 
 ## Actions
 
-`write` and `write_guarded` take a standard `target:` (a tag device, one of its entities, or an area/floor/label containing tags) and write each target in turn. A third action, `ble_esl.flash_led`, flashes the LED of PickSmart (Gicisky) tags to find them; unlike `write` it is not admin-only. See [actions.md](actions.md#ble_eslflash_led).
+`write` and `write_guarded` take a standard `target:` (a tag device, one of its entities, or an area/floor/label containing tags) and write each target in turn. A third action, `ble_esl.flash_led`, flashes the LED of PickSmart (Gicisky) BWRY tags to find them; unlike `write` it is not admin-only. See [actions.md](actions.md#ble_eslflash_led).
 
 | Action | Use it for |
 |---|---|

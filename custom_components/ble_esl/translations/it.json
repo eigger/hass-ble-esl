@@ -22,7 +22,7 @@
         },
         "led": {
           "name": "Lampeggio del LED",
-          "description": "Fa lampeggiare il LED del tag dopo la scrittura dell'immagine, nella stessa connessione (solo PickSmart / Gicisky; gli altri tag scrivono soltanto). Campi: rgb_color, interval_ms, duration_s; {} lampeggia in bianco ogni 500 ms per 10 s. Un errore del LED non fa mai fallire la scrittura, e una scrittura saltata (duplicata, bloccata) non lampeggia."
+          "description": "Fa lampeggiare il LED del tag dopo la scrittura dell'immagine, nella stessa connessione (solo PickSmart / Gicisky BWRY; gli altri tag scrivono soltanto). Campi: rgb_color, interval_ms, duration_s; {} lampeggia in bianco ogni 500 ms per 10 s. Un errore del LED non fa mai fallire la scrittura, e una scrittura saltata (duplicata, bloccata) non lampeggia."
         }
       }
     },
@@ -48,7 +48,7 @@
         },
         "led": {
           "name": "Lampeggio del LED",
-          "description": "Fa lampeggiare il LED del tag dopo la scrittura dell'immagine, nella stessa connessione (solo PickSmart / Gicisky; gli altri tag scrivono soltanto). Campi: rgb_color, interval_ms, duration_s; {} lampeggia in bianco ogni 500 ms per 10 s. Un errore del LED non fa mai fallire la scrittura, e una scrittura saltata (duplicata, bloccata) non lampeggia."
+          "description": "Fa lampeggiare il LED del tag dopo la scrittura dell'immagine, nella stessa connessione (solo PickSmart / Gicisky BWRY; gli altri tag scrivono soltanto). Campi: rgb_color, interval_ms, duration_s; {} lampeggia in bianco ogni 500 ms per 10 s. Un errore del LED non fa mai fallire la scrittura, e una scrittura saltata (duplicata, bloccata) non lampeggia."
         },
         "debounce_override_ms": {
           "name": "Sovrascrivi debounce",
@@ -58,7 +58,7 @@
     },
     "flash_led": {
       "name": "Fai lampeggiare il LED",
-      "description": "Fa lampeggiare il LED di un tag, ad esempio per trovarlo. Sono supportati solo i tag con LED (PickSmart / Gicisky). Non tocca il display né i sensori di scrittura.",
+      "description": "Fa lampeggiare il LED di un tag, ad esempio per trovarlo. Sono supportati solo i tag con LED (PickSmart / Gicisky BWRY). Non tocca il display né i sensori di scrittura.",
       "fields": {
         "rgb_color": {
           "name": "Colore",

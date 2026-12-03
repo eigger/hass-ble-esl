@@ -22,7 +22,7 @@
         },
         "led": {
           "name": "Piscar do LED",
-          "description": "Faz o LED da etiqueta piscar depois de gravar a imagem, na mesma conexão (somente PickSmart / Gicisky; as demais só gravam). Campos: rgb_color, interval_ms, duration_s; {} pisca em branco a cada 500 ms por 10 s. Uma falha do LED nunca faz a gravação falhar, e uma gravação ignorada (duplicada, bloqueada) não pisca."
+          "description": "Faz o LED da etiqueta piscar depois de gravar a imagem, na mesma conexão (somente PickSmart / Gicisky BWRY; as demais só gravam). Campos: rgb_color, interval_ms, duration_s; {} pisca em branco a cada 500 ms por 10 s. Uma falha do LED nunca faz a gravação falhar, e uma gravação ignorada (duplicada, bloqueada) não pisca."
         }
       }
     },
@@ -48,7 +48,7 @@
         },
         "led": {
           "name": "Piscar do LED",
-          "description": "Faz o LED da etiqueta piscar depois de gravar a imagem, na mesma conexão (somente PickSmart / Gicisky; as demais só gravam). Campos: rgb_color, interval_ms, duration_s; {} pisca em branco a cada 500 ms por 10 s. Uma falha do LED nunca faz a gravação falhar, e uma gravação ignorada (duplicada, bloqueada) não pisca."
+          "description": "Faz o LED da etiqueta piscar depois de gravar a imagem, na mesma conexão (somente PickSmart / Gicisky BWRY; as demais só gravam). Campos: rgb_color, interval_ms, duration_s; {} pisca em branco a cada 500 ms por 10 s. Uma falha do LED nunca faz a gravação falhar, e uma gravação ignorada (duplicada, bloqueada) não pisca."
         },
         "debounce_override_ms": {
           "name": "Substituir debounce",
@@ -58,7 +58,7 @@
     },
     "flash_led": {
       "name": "Piscar LED",
-      "description": "Faz o LED de uma etiqueta piscar, por exemplo para encontrá-la. Só etiquetas com LED (PickSmart / Gicisky) são compatíveis. Não mexe no display nem nos sensores de escrita.",
+      "description": "Faz o LED de uma etiqueta piscar, por exemplo para encontrá-la. Só etiquetas com LED (PickSmart / Gicisky BWRY) são compatíveis. Não mexe no display nem nos sensores de escrita.",
       "fields": {
         "rgb_color": {
           "name": "Cor",

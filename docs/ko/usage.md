@@ -49,7 +49,7 @@ data:
 
 ## 액션
 
-`write`와 `write_guarded`는 표준 `target:`(태그 기기, 그 엔티티, 또는 태그가 속한 구역/층/레이블)을 받고 대상마다 차례로 씁니다. 세 번째 액션 `ble_esl.flash_led`는 PickSmart(Gicisky) 태그의 LED를 깜박여 태그를 찾게 해 주며, `write`와 달리 관리자 전용이 아닙니다. [actions.md](../actions.md#ble_eslflash_led)(영어)를 참고하세요.
+`write`와 `write_guarded`는 표준 `target:`(태그 기기, 그 엔티티, 또는 태그가 속한 구역/층/레이블)을 받고 대상마다 차례로 씁니다. 세 번째 액션 `ble_esl.flash_led`는 PickSmart(Gicisky) BWRY 태그의 LED를 깜박여 태그를 찾게 해 주며, `write`와 달리 관리자 전용이 아닙니다. [actions.md](../actions.md#ble_eslflash_led)(영어)를 참고하세요.
 
 | 액션 | 용도 |
 |---|---|

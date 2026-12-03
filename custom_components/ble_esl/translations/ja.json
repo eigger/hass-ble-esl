@@ -22,7 +22,7 @@
         },
         "led": {
           "name": "LED 点滅",
-          "description": "画像の書き込み後、同じ接続でタグの LED を点滅させます（PickSmart / Gicisky のみ。他のタグは書き込みのみ）。フィールド: rgb_color、interval_ms、duration_s。{} は白を 500 ms 間隔で 10 秒点滅します。LED の失敗で書き込みが失敗することはなく、スキップされた書き込み（重複、ロック）では点滅しません。"
+          "description": "画像の書き込み後、同じ接続でタグの LED を点滅させます（PickSmart / Gicisky BWRY のみ。他のタグは書き込みのみ）。フィールド: rgb_color、interval_ms、duration_s。{} は白を 500 ms 間隔で 10 秒点滅します。LED の失敗で書き込みが失敗することはなく、スキップされた書き込み（重複、ロック）では点滅しません。"
         }
       }
     },
@@ -48,7 +48,7 @@
         },
         "led": {
           "name": "LED 点滅",
-          "description": "画像の書き込み後、同じ接続でタグの LED を点滅させます（PickSmart / Gicisky のみ。他のタグは書き込みのみ）。フィールド: rgb_color、interval_ms、duration_s。{} は白を 500 ms 間隔で 10 秒点滅します。LED の失敗で書き込みが失敗することはなく、スキップされた書き込み（重複、ロック）では点滅しません。"
+          "description": "画像の書き込み後、同じ接続でタグの LED を点滅させます（PickSmart / Gicisky BWRY のみ。他のタグは書き込みのみ）。フィールド: rgb_color、interval_ms、duration_s。{} は白を 500 ms 間隔で 10 秒点滅します。LED の失敗で書き込みが失敗することはなく、スキップされた書き込み（重複、ロック）では点滅しません。"
         },
         "debounce_override_ms": {
           "name": "デバウンスの上書き",
@@ -58,7 +58,7 @@
     },
     "flash_led": {
       "name": "LED を点滅",
-      "description": "タグの LED を点滅させます（タグを探すときなど）。LED を備えたタグ（PickSmart / Gicisky）のみ対応しています。ディスプレイや書き込みセンサーには影響しません。",
+      "description": "タグの LED を点滅させます（タグを探すときなど）。LED を備えたタグ（PickSmart / Gicisky BWRY）のみ対応しています。ディスプレイや書き込みセンサーには影響しません。",
       "fields": {
         "rgb_color": {
           "name": "色",

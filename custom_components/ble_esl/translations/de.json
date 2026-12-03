@@ -22,7 +22,7 @@
         },
         "led": {
           "name": "LED-Blinken",
-          "description": "Lässt die LED des Tags nach dem Schreiben des Bildes in derselben Verbindung blinken (nur PickSmart / Gicisky; andere Tags schreiben nur). Felder: rgb_color, interval_ms, duration_s; {} blinkt 10 s lang weiß alle 500 ms. Ein LED-Fehler lässt das Schreiben nie scheitern; ein übersprungenes Schreiben (Duplikat, gesperrt) blinkt nicht."
+          "description": "Lässt die LED des Tags nach dem Schreiben des Bildes in derselben Verbindung blinken (nur PickSmart / Gicisky BWRY; andere Tags schreiben nur). Felder: rgb_color, interval_ms, duration_s; {} blinkt 10 s lang weiß alle 500 ms. Ein LED-Fehler lässt das Schreiben nie scheitern; ein übersprungenes Schreiben (Duplikat, gesperrt) blinkt nicht."
         }
       }
     },
@@ -48,7 +48,7 @@
         },
         "led": {
           "name": "LED-Blinken",
-          "description": "Lässt die LED des Tags nach dem Schreiben des Bildes in derselben Verbindung blinken (nur PickSmart / Gicisky; andere Tags schreiben nur). Felder: rgb_color, interval_ms, duration_s; {} blinkt 10 s lang weiß alle 500 ms. Ein LED-Fehler lässt das Schreiben nie scheitern; ein übersprungenes Schreiben (Duplikat, gesperrt) blinkt nicht."
+          "description": "Lässt die LED des Tags nach dem Schreiben des Bildes in derselben Verbindung blinken (nur PickSmart / Gicisky BWRY; andere Tags schreiben nur). Felder: rgb_color, interval_ms, duration_s; {} blinkt 10 s lang weiß alle 500 ms. Ein LED-Fehler lässt das Schreiben nie scheitern; ein übersprungenes Schreiben (Duplikat, gesperrt) blinkt nicht."
         },
         "debounce_override_ms": {
           "name": "Entprellung überschreiben",
@@ -58,7 +58,7 @@
     },
     "flash_led": {
       "name": "LED blinken lassen",
-      "description": "Lässt die LED eines Tags blinken, z. B. um es zu finden. Nur Tags mit LED (PickSmart / Gicisky) werden unterstützt. Berührt weder das Display noch die Schreib-Sensoren.",
+      "description": "Lässt die LED eines Tags blinken, z. B. um es zu finden. Nur Tags mit LED (PickSmart / Gicisky BWRY) werden unterstützt. Berührt weder das Display noch die Schreib-Sensoren.",
       "fields": {
         "rgb_color": {
           "name": "Farbe",

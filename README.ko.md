@@ -43,7 +43,7 @@ Home Assistant 액션 한 번으로 전자종이 태그에 일정, 날씨, 센�
 
 - 사이드바의 **ESL Manager**에서 태그와 전송 상태를 확인합니다. 편집기에서 레이아웃을 디자인하고 미리 본 뒤 자동화용 YAML로 내보낼 수 있습니다.
 - **쓰기 액션**은 [imagespec](https://github.com/eigger/imagespec) 요소와 Jinja 템플릿을 렌더링합니다. `ble_esl.write_guarded`는 쓰기 잠금(Write Lock)을 적용하고, 동일한 이미지를 건너뛰며, 연속 호출을 디바운스합니다.
-- **태그 찾기**: `ble_esl.flash_led`가 PickSmart(Gicisky) 태그의 LED를 깜박입니다. 관리자 전용이 아닙니다.
+- **태그 찾기**: `ble_esl.flash_led`가 PickSmart(Gicisky) BWRY 태그의 LED를 깜박입니다. 관리자 전용이 아닙니다.
 - **진단 정보**에서 쓰기가 실패한 단계와 사용한 Bluetooth 어댑터 또는 프록시를 확인합니다.
 
 ## 요구사항

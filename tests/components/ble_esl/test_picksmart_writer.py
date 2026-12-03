@@ -779,7 +779,7 @@ def test_picksmart_protocol_flash_led_connects_and_sends(monkeypatch):
         device = MagicMock(address=MAC)
         protocol = PickSmartProtocol()
         await protocol.flash_led(
-            device, PRESETS["0x0033"], rgb=(255, 0, 0), interval_ms=500, duration_s=10
+            device, PRESETS["0x002E"], rgb=(255, 0, 0), interval_ms=500, duration_s=10
         )
         assert opened[0][0] is device
         assert sent == [bytes.fromhex("22ff0000f4010a000000")]

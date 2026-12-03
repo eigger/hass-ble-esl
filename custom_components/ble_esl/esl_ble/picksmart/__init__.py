@@ -13,6 +13,7 @@ from ..base import (
     Capabilities,
     DevicePreset,
     EslProtocol,
+    FeatureUnsupported,
     LedFlash,
 )
 from . import writer
@@ -45,6 +46,14 @@ class PickSmartProtocol(EslProtocol):
     prepare_image = staticmethod(writer.prepare)
     write_session = staticmethod(writer.write_session)
 
+    def has_led(self, preset: DevicePreset) -> bool:
+        """Only the BWRY models: the LED command (0x22) was found on a 2.9" BWRY.
+
+        A 2.1" BWR (hw 0x410B, firmware 0x8101) connects but never answers it,
+        and the vendor app (BleTag 3.0.57) has no LED command to go by.
+        """
+        return preset.colors == "BWRY"
+
     async def after_write(
         self,
         client: BleakClient,
@@ -70,6 +79,8 @@ class PickSmartProtocol(EslProtocol):
         trace: SessionTrace | None = None,
     ) -> None:
         """Connect and flash the LED."""
+        if not self.has_led(preset):
+            raise FeatureUnsupported(f"{self.label} {preset.display_name} tags have no LED")
         trace = trace if trace is not None else self.new_trace()
         async with ble_session(ble_device, trace=trace, max_attempts=CONNECT_ATTEMPTS) as client:
             await writer.flash_led(

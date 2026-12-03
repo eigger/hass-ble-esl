@@ -43,7 +43,7 @@ Display calendars, weather, sensor readings, or photos on e-paper tags with a si
 
 - **ESL Manager** shows tag and transmission status in the sidebar. Design layouts visually, preview them, and export YAML for automations.
 - **Write actions** render [imagespec](https://github.com/eigger/imagespec) elements and Jinja templates. `ble_esl.write_guarded` respects Write Lock, skips unchanged images, and debounces rapid calls.
-- **Find my tag**: `ble_esl.flash_led` flashes the LED of PickSmart (Gicisky) tags. It is not admin-only.
+- **Find my tag**: `ble_esl.flash_led` flashes the LED of PickSmart (Gicisky) BWRY tags. It is not admin-only.
 - **Diagnostics** show where a write failed and which Bluetooth adapter or proxy was used.
 
 ## Requirements

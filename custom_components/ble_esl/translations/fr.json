@@ -22,7 +22,7 @@
         },
         "led": {
           "name": "Clignotement de la LED",
-          "description": "Fait clignoter la LED de l'étiquette une fois l'image écrite, dans la même connexion (PickSmart / Gicisky uniquement ; les autres étiquettes écrivent simplement). Champs : rgb_color, interval_ms, duration_s ; {} clignote en blanc toutes les 500 ms pendant 10 s. Un échec de la LED ne fait jamais échouer l'écriture, et une écriture ignorée (doublon, verrouillée) ne fait pas clignoter."
+          "description": "Fait clignoter la LED de l'étiquette une fois l'image écrite, dans la même connexion (PickSmart / Gicisky BWRY uniquement ; les autres étiquettes écrivent simplement). Champs : rgb_color, interval_ms, duration_s ; {} clignote en blanc toutes les 500 ms pendant 10 s. Un échec de la LED ne fait jamais échouer l'écriture, et une écriture ignorée (doublon, verrouillée) ne fait pas clignoter."
         }
       }
     },
@@ -48,7 +48,7 @@
         },
         "led": {
           "name": "Clignotement de la LED",
-          "description": "Fait clignoter la LED de l'étiquette une fois l'image écrite, dans la même connexion (PickSmart / Gicisky uniquement ; les autres étiquettes écrivent simplement). Champs : rgb_color, interval_ms, duration_s ; {} clignote en blanc toutes les 500 ms pendant 10 s. Un échec de la LED ne fait jamais échouer l'écriture, et une écriture ignorée (doublon, verrouillée) ne fait pas clignoter."
+          "description": "Fait clignoter la LED de l'étiquette une fois l'image écrite, dans la même connexion (PickSmart / Gicisky BWRY uniquement ; les autres étiquettes écrivent simplement). Champs : rgb_color, interval_ms, duration_s ; {} clignote en blanc toutes les 500 ms pendant 10 s. Un échec de la LED ne fait jamais échouer l'écriture, et une écriture ignorée (doublon, verrouillée) ne fait pas clignoter."
         },
         "debounce_override_ms": {
           "name": "Remplacer l'anti-rebond",
@@ -58,7 +58,7 @@
     },
     "flash_led": {
       "name": "Faire clignoter la LED",
-      "description": "Fait clignoter la LED d'une étiquette, par exemple pour la retrouver. Seules les étiquettes dotées d'une LED (PickSmart / Gicisky) sont prises en charge. Ne touche ni l'écran ni les capteurs d'écriture.",
+      "description": "Fait clignoter la LED d'une étiquette, par exemple pour la retrouver. Seules les étiquettes dotées d'une LED (PickSmart / Gicisky BWRY) sont prises en charge. Ne touche ni l'écran ni les capteurs d'écriture.",
       "fields": {
         "rgb_color": {
           "name": "Couleur",

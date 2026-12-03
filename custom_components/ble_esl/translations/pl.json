@@ -22,7 +22,7 @@
         },
         "led": {
           "name": "Miganie diody LED",
-          "description": "Miga diodą LED znacznika po zapisaniu obrazu, w tym samym połączeniu (tylko PickSmart / Gicisky; inne znaczniki tylko zapisują). Pola: rgb_color, interval_ms, duration_s; {} miga na biało co 500 ms przez 10 s. Błąd diody nigdy nie powoduje niepowodzenia zapisu, a pominięty zapis (duplikat, zablokowany) nie miga."
+          "description": "Miga diodą LED znacznika po zapisaniu obrazu, w tym samym połączeniu (tylko PickSmart / Gicisky BWRY; inne znaczniki tylko zapisują). Pola: rgb_color, interval_ms, duration_s; {} miga na biało co 500 ms przez 10 s. Błąd diody nigdy nie powoduje niepowodzenia zapisu, a pominięty zapis (duplikat, zablokowany) nie miga."
         }
       }
     },
@@ -48,7 +48,7 @@
         },
         "led": {
           "name": "Miganie diody LED",
-          "description": "Miga diodą LED znacznika po zapisaniu obrazu, w tym samym połączeniu (tylko PickSmart / Gicisky; inne znaczniki tylko zapisują). Pola: rgb_color, interval_ms, duration_s; {} miga na biało co 500 ms przez 10 s. Błąd diody nigdy nie powoduje niepowodzenia zapisu, a pominięty zapis (duplikat, zablokowany) nie miga."
+          "description": "Miga diodą LED znacznika po zapisaniu obrazu, w tym samym połączeniu (tylko PickSmart / Gicisky BWRY; inne znaczniki tylko zapisują). Pola: rgb_color, interval_ms, duration_s; {} miga na biało co 500 ms przez 10 s. Błąd diody nigdy nie powoduje niepowodzenia zapisu, a pominięty zapis (duplikat, zablokowany) nie miga."
         },
         "debounce_override_ms": {
           "name": "Nadpisz odbicie",
@@ -58,7 +58,7 @@
     },
     "flash_led": {
       "name": "Miganie diody LED",
-      "description": "Miga diodą LED znacznika, np. aby go znaleźć. Obsługiwane są tylko znaczniki z diodą LED (PickSmart / Gicisky). Nie dotyka wyświetlacza ani czujników zapisu.",
+      "description": "Miga diodą LED znacznika, np. aby go znaleźć. Obsługiwane są tylko znaczniki z diodą LED (PickSmart / Gicisky BWRY). Nie dotyka wyświetlacza ani czujników zapisu.",
       "fields": {
         "rgb_color": {
           "name": "Kolor",
