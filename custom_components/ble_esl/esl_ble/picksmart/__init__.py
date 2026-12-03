@@ -5,7 +5,16 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
-from ..base import AdvertisementInfo, Capabilities, DevicePreset, EslProtocol
+from blesession import SessionTrace, ble_session
+
+from ..base import (
+    CONNECT_ATTEMPTS,
+    AdvertisementInfo,
+    Capabilities,
+    DevicePreset,
+    EslProtocol,
+    LedFlash,
+)
 from . import writer
 from .const import MANUFACTURER_ID
 from .devices import PRESETS, preset_for_device
@@ -13,6 +22,8 @@ from .parser import PickSmartBluetoothDeviceData, is_picksmart_advertisement
 from .wire import parse_advertisement
 
 if TYPE_CHECKING:
+    from bleak import BleakClient
+    from bleak.backends.device import BLEDevice
     from home_assistant_bluetooth import BluetoothServiceInfoBleak
 
 
@@ -27,11 +38,43 @@ class PickSmartProtocol(EslProtocol):
         session_battery=False,
         session_temperature=False,
         palettes=("BW", "BWR", "BWRY"),
+        led=True,
     )
     PRESETS = PRESETS
     parser_cls = PickSmartBluetoothDeviceData
     prepare_image = staticmethod(writer.prepare)
     write_session = staticmethod(writer.write_session)
+
+    async def after_write(
+        self,
+        client: BleakClient,
+        address: str,
+        preset: DevicePreset,
+        *,
+        led: LedFlash,
+        trace: SessionTrace,
+    ) -> None:
+        """Flash the LED over the write's link, the way flash_led() does."""
+        await writer.flash_led(
+            client, address, led.rgb, led.interval_ms, led.duration_s, trace=trace
+        )
+
+    async def flash_led(
+        self,
+        ble_device: BLEDevice,
+        preset: DevicePreset,
+        *,
+        rgb: tuple[int, int, int],
+        interval_ms: int,
+        duration_s: int,
+        trace: SessionTrace | None = None,
+    ) -> None:
+        """Connect and flash the LED."""
+        trace = trace if trace is not None else self.new_trace()
+        async with ble_session(ble_device, trace=trace, max_attempts=CONNECT_ATTEMPTS) as client:
+            await writer.flash_led(
+                client, ble_device.address, rgb, interval_ms, duration_s, trace=trace
+            )
 
     def refine_preset(self, preset: DevicePreset, info: AdvertisementInfo | None) -> DevicePreset:
         """The advertised model and firmware are authoritative."""

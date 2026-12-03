@@ -5,6 +5,9 @@
     },
     "write_guarded": {
       "service": "mdi:image-check"
+    },
+    "flash_led": {
+      "service": "mdi:led-on"
     }
   }
 }

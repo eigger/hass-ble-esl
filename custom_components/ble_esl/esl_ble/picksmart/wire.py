@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import struct
 
+from ..base import led_channels
 from .const import (
     CMD_IMAGE,
+    CMD_LED,
     CMD_SIZE,
     CMD_START,
     PART_DONE,
@@ -61,6 +63,18 @@ def size_command(size: int, *, quicklz: bool) -> bytes:
 
 def image_command() -> bytes:
     return bytes((CMD_IMAGE,))
+
+
+def led_command(r: int, g: int, b: int, interval_ms: int, duration_s: int) -> bytes:
+    """Flash the LED: each colour channel is on or off (rounded by base.led_channels,
+    where the threshold lives), then the flash interval (u16 little endian) and the
+    duration (u32 little endian). The tag echoes the same ten bytes; a new frame
+    replaces the running one.
+
+    22 ff ff ff f4 01 0a 00 00 00 = white every 500 ms for 10 s.
+    """
+    r, g, b = led_channels((r, g, b))
+    return struct.pack("<B3BHI", CMD_LED, r, g, b, interval_ms, duration_s)
 
 
 def part_count(size: int) -> int:

@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "Proefdraaien",
           "description": "Genereert de afbeelding zonder deze naar het apparaat te sturen."
+        },
+        "led": {
+          "name": "LED-flits",
+          "description": "Laat de LED van de tag knipperen nadat de afbeelding is geschreven, in dezelfde verbinding (alleen PickSmart / Gicisky; andere tags schrijven alleen). Velden: rgb_color, interval_ms, duration_s; {} knippert 10 s wit om de 500 ms. Een LED-fout laat het schrijven nooit mislukken, en een overgeslagen schrijfactie (duplicaat, vergrendeld) knippert niet."
         }
       }
     },
@@ -42,10 +46,41 @@
           "name": "Proefdraaien",
           "description": "Genereert de afbeelding zonder deze naar het apparaat te sturen."
         },
+        "led": {
+          "name": "LED-flits",
+          "description": "Laat de LED van de tag knipperen nadat de afbeelding is geschreven, in dezelfde verbinding (alleen PickSmart / Gicisky; andere tags schrijven alleen). Velden: rgb_color, interval_ms, duration_s; {} knippert 10 s wit om de 500 ms. Een LED-fout laat het schrijven nooit mislukken, en een overgeslagen schrijfactie (duplicaat, vergrendeld) knippert niet."
+        },
         "debounce_override_ms": {
           "name": "Debounce overschrijven",
           "description": "Overschrijft de ingestelde debouncevertraging voor deze aanroep (0 = direct)."
         }
+      }
+    },
+    "flash_led": {
+      "name": "LED laten knipperen",
+      "description": "Laat de LED van een tag knipperen, bijvoorbeeld om hem te vinden. Alleen tags met een LED (PickSmart / Gicisky) worden ondersteund. Raakt het display en de schrijfsensoren niet aan.",
+      "fields": {
+        "rgb_color": {
+          "name": "Kleur",
+          "description": "Knipperkleur als [r, g, b], 0-255. Elk kanaal staat alleen aan (vanaf 128) of uit: 7 kleuren plus wit. Standaard: wit."
+        },
+        "interval_ms": {
+          "name": "Interval",
+          "description": "Tijd tussen knipperingen in milliseconden (100-65535). Standaard: 500."
+        },
+        "duration_s": {
+          "name": "Duur",
+          "description": "Hoe lang de LED knippert, in seconden (1-3600). Standaard: 10."
+        }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "Kleur",
+        "interval_ms": "Interval (ms)",
+        "duration_s": "Duur (s)"
       }
     }
   },

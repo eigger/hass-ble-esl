@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "Prova",
           "description": "Genera l'immagine senza inviarla al dispositivo."
+        },
+        "led": {
+          "name": "Lampeggio del LED",
+          "description": "Fa lampeggiare il LED del tag dopo la scrittura dell'immagine, nella stessa connessione (solo PickSmart / Gicisky; gli altri tag scrivono soltanto). Campi: rgb_color, interval_ms, duration_s; {} lampeggia in bianco ogni 500 ms per 10 s. Un errore del LED non fa mai fallire la scrittura, e una scrittura saltata (duplicata, bloccata) non lampeggia."
         }
       }
     },
@@ -42,10 +46,41 @@
           "name": "Prova",
           "description": "Genera l'immagine senza inviarla al dispositivo."
         },
+        "led": {
+          "name": "Lampeggio del LED",
+          "description": "Fa lampeggiare il LED del tag dopo la scrittura dell'immagine, nella stessa connessione (solo PickSmart / Gicisky; gli altri tag scrivono soltanto). Campi: rgb_color, interval_ms, duration_s; {} lampeggia in bianco ogni 500 ms per 10 s. Un errore del LED non fa mai fallire la scrittura, e una scrittura saltata (duplicata, bloccata) non lampeggia."
+        },
         "debounce_override_ms": {
           "name": "Sovrascrivi debounce",
           "description": "Sovrascrive il ritardo di debounce configurato per questa chiamata (0 = immediato)."
         }
+      }
+    },
+    "flash_led": {
+      "name": "Fai lampeggiare il LED",
+      "description": "Fa lampeggiare il LED di un tag, ad esempio per trovarlo. Sono supportati solo i tag con LED (PickSmart / Gicisky). Non tocca il display né i sensori di scrittura.",
+      "fields": {
+        "rgb_color": {
+          "name": "Colore",
+          "description": "Colore del lampeggio come [r, g, b], 0-255. Ogni canale è solo acceso (da 128) o spento: 7 colori più il bianco. Predefinito: bianco."
+        },
+        "interval_ms": {
+          "name": "Intervallo",
+          "description": "Tempo tra i lampeggi in millisecondi (100-65535). Predefinito: 500."
+        },
+        "duration_s": {
+          "name": "Durata",
+          "description": "Per quanto tempo il LED lampeggia, in secondi (1-3600). Predefinito: 10."
+        }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "Colore",
+        "interval_ms": "Intervallo (ms)",
+        "duration_s": "Durata (s)"
       }
     }
   },

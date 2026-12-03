@@ -64,13 +64,21 @@ from .const import (
     DEFAULT_PREVENT_DUPLICATE_SEND,
     DEFAULT_RETRY_COUNT,
     DOMAIN,
+    SERVICE_FLASH_LED,
     SERVICE_WRITE,
     SERVICE_WRITE_GUARDED,
 )
 from .data import BleEslRuntimeData
 from .device import resolve_preset
 from .esl_ble import WriteResult
-from .esl_ble.base import ATTEMPT_TIMEOUT_S, RETRY_BACKOFF_S, STAGE_MAP, DevicePreset
+from .esl_ble.base import (
+    ATTEMPT_TIMEOUT_S,
+    RETRY_BACKOFF_S,
+    STAGE_MAP,
+    DevicePreset,
+    LedFlash,
+    led_channels,
+)
 from .esl_ble.wolink.const import ERROR_UNLOCK_FAILED
 from .renderer import encode_png, render_image
 from .types import BleEslConfigEntry
@@ -130,6 +138,45 @@ def _color(value: Any) -> str:
 
 _COLOR_NAMES = ("white", "black", "red", "yellow")
 
+
+def _led_color(value: Any) -> tuple[int, int, int]:
+    """[r, g, b] 0-255, reduced to what the LED can show: each channel on or off."""
+    rgb = vol.ExactSequence([cv.byte, cv.byte, cv.byte])(value)
+    channels = led_channels((rgb[0], rgb[1], rgb[2]))
+    if not any(channels):
+        raise vol.Invalid(
+            "rgb_color is black once each channel is rounded to on (128 and up) or off: "
+            "the LED would show nothing; use a brighter colour"
+        )
+    return channels
+
+
+# The LED fields of ble_esl.flash_led and of the `led` option of write / write_guarded.
+_LED_FIELDS = {
+    vol.Optional("rgb_color", default=(255, 255, 255)): _led_color,
+    vol.Optional("interval_ms", default=500): vol.All(
+        vol.Coerce(int), vol.Range(min=100, max=65535)
+    ),
+    vol.Optional("duration_s", default=10): vol.All(vol.Coerce(int), vol.Range(min=1, max=3600)),
+}
+_LED_SCHEMA = vol.Schema(_LED_FIELDS)
+
+
+def _led_flash(value: Any) -> LedFlash:
+    """The `led` option: `{}` is the defaults (white, 500 ms, 10 s)."""
+    if value is None:  # a bare `led:` in YAML
+        value = {}
+    if not isinstance(value, Mapping):
+        raise vol.Invalid("led must be a mapping of rgb_color, interval_ms and duration_s")
+    fields = _LED_SCHEMA(dict(value))
+    return LedFlash(fields["rgb_color"], fields["interval_ms"], fields["duration_s"])
+
+
+FLASH_LED_SERVICE_SCHEMA = vol.Schema(
+    _LED_FIELDS,
+    extra=vol.ALLOW_EXTRA,  # the entity/device/area target
+)
+
 # Known keys are validated; anything else (the entity/device/area target and
 # keys from older automations) passes through untouched.
 WRITE_SERVICE_SCHEMA = vol.Schema(
@@ -138,12 +185,19 @@ WRITE_SERVICE_SCHEMA = vol.Schema(
         vol.Optional("rotate"): vol.All(vol.Coerce(int), vol.In((0, 90, 180, 270))),
         vol.Optional("background"): _color,
         vol.Optional("dry_run"): cv.boolean,
+        vol.Optional("led"): _led_flash,
     },
     extra=vol.ALLOW_EXTRA,
 )
 WRITE_GUARDED_SERVICE_SCHEMA = WRITE_SERVICE_SCHEMA.extend(
     {vol.Optional("debounce_override_ms"): vol.All(vol.Coerce(int), vol.Range(min=0))}
 )
+
+
+#: One attempt: connecting retries for ~40 s on a silent tag, the command itself
+#: takes about a second.
+LED_ATTEMPT_TIMEOUT_S = 90.0
+LED_ATTEMPTS = 2
 
 
 @callback
@@ -169,6 +223,14 @@ def async_setup_services(hass: HomeAssistant) -> None:
         partial(_async_write_guarded, hass),
         schema=WRITE_GUARDED_SERVICE_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
+    )
+    # Not admin only: it takes no payload, only a colour and two numbers, and a
+    # flashing LED is harmless (a "find my tag" button for any user).
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_FLASH_LED,
+        partial(_async_flash_led, hass),
+        schema=FLASH_LED_SERVICE_SCHEMA,
     )
 
 
@@ -231,6 +293,10 @@ class WriteOutcome:
     duration_s: float | None = None
     delay_ms: int | None = None
     timing: dict[str, float | int | bool | str] | None = None
+    led: Literal["flashed", "failed", "unsupported"] | None = None
+    """Only when the write asked for an LED flash (`led`): "flashed", "failed" (the image
+    is on the tag all the same, see `led_error`) or "unsupported" (the tag has no LED)."""
+    led_error: str | None = None
 
     def as_response(self) -> dict[str, Any]:
         return {k: v for k, v in dataclasses.asdict(self).items() if v is not None}
@@ -321,6 +387,9 @@ class WriteJob:
     ble_esl.write always sends, so it leaves this False."""
     generation: int | None = None
     """Set for debounced writes; compared under the lock (see run_ble_write)."""
+    led: LedFlash | None = None
+    """Flash the LED in the write's own connection once the image is on the tag.
+    A debounced write runs its own call's value (the last call wins, like its payload)."""
     prepared: Future[Any] | None = field(default=None, repr=False)
     """The encode future, started before queueing on the BLE lock."""
 
@@ -425,6 +494,7 @@ async def build_write_job_from_data(
         image=image,
         image_png=image_png,
         max_retries=int(options.get(CONF_RETRY_COUNT, DEFAULT_RETRY_COUNT)),
+        led=service_data.get("led"),
     )
 
 
@@ -573,12 +643,15 @@ async def _attempt(
     # The encode was started before the BLE lock was taken; the protocol
     # awaits it once the link is up, and a retry awaits the same future
     # again instead of re-encoding.
+    # Only passed when asked for, so a stub or protocol that knows nothing of it is unaffected.
+    extra = {"led": job.led} if job.led is not None else {}
     return await job.data.protocol.write_prepared(
         ble_device,
         job.preset,
         job.prepared,
         pacing_s=pacing_s,
         trace=attempt.trace,
+        **extra,
     )
 
 
@@ -725,6 +798,8 @@ async def execute_write(hass: HomeAssistant, job: WriteJob) -> WriteOutcome:
                         attempts=last.number,
                         duration_s=round(time.monotonic() - data.start_time, 2),
                         timing=timing,
+                        led=result.led,
+                        led_error=result.led_error,
                     )
                 # Session-based protocols (e.g. easyTag) report battery/temp
                 # in the write result; others update passively from adverts.
@@ -743,6 +818,8 @@ async def execute_write(hass: HomeAssistant, job: WriteJob) -> WriteOutcome:
                     attempts=last.number,
                     duration_s=round(time.monotonic() - data.start_time, 2),
                     timing=timing,
+                    led=result.led,
+                    led_error=result.led_error,
                 )
 
             assert last.error is not None
@@ -965,3 +1042,107 @@ async def _async_write_guarded(hass: HomeAssistant, service: ServiceCall) -> Ser
         return await async_write_guarded_entry(hass, entry, service.data, debounce_ms=debounce_ms)
 
     return await _for_each_target(hass, service, handle)
+
+
+# ── Flash LED ────────────────────────────────────────────────────────────
+
+
+async def _flash_entry(
+    hass: HomeAssistant,
+    entry: BleEslConfigEntry,
+    rgb: tuple[int, int, int],
+    interval_ms: int,
+    duration_s: int,
+) -> None:
+    """Flash one tag's LED; raises HomeAssistantError when every attempt failed.
+
+    Takes the tag's `write_serial` and the BLE lock (one attempt at a time) so
+    it never interleaves with an image write, but is otherwise no write: no
+    report, no sensor, no write guard. A tag unloaded while this waits for
+    its turn is left alone.
+    """
+    data = entry.runtime_data
+    address = data.address
+    generation = data.lifecycle_generation
+    ble_lock: Lock = hass.data[DATA_LOCK]
+    options = {**entry.data, **entry.options}
+    preset = resolve_preset(
+        hass, data.protocol, address, options.get(CONF_MODEL, DEFAULT_MODEL)
+    ).preset
+
+    async def attempt(attempt: Attempt[None]) -> None:
+        # Fresh handle each attempt, as the write does.
+        ble_device = ble_device_or_raise(hass, address)
+        await data.protocol.flash_led(
+            ble_device,
+            preset,
+            rgb=rgb,
+            interval_ms=interval_ms,
+            duration_s=duration_s,
+            trace=attempt.trace,
+        )
+
+    async def guard() -> str | None:
+        return "dropped" if data.lifecycle_generation != generation else None
+
+    async with data.write_serial:
+        last = await run_attempts(
+            attempt,
+            lock=ble_lock,
+            max_attempts=LED_ATTEMPTS,
+            attempt_timeout_s=LED_ATTEMPT_TIMEOUT_S,
+            pause_s=1.0,
+            retry_if=default_retry_if,
+            guard=guard,
+            stage_map=STAGE_MAP,
+            name=f"flash LED of {address}",
+        )
+    if last.skipped is not None or last.ok:
+        return
+    assert last.error is not None
+    reason = str(last.error) or type(last.error).__name__
+    tries = f" after {last.number} attempts" if last.number > 1 else ""
+    raise HomeAssistantError(f"Failed to flash the LED of {entry.title}{tries}: {reason}")
+
+
+async def _async_flash_led(hass: HomeAssistant, service: ServiceCall) -> None:
+    """ble_esl.flash_led: flash the LED of every targeted tag that has one.
+
+    Targets without LED support are skipped (an error only when none is left),
+    as HA's multi-target convention has it. The others flash concurrently (the
+    BLE lock still takes one connection at a time); a tag that fails, an
+    unreachable one included, does not stop the rest, and the failures are
+    raised together at the end.
+    """
+    targets = await async_targeted_entries(hass, service)
+    capable = [entry for entry in targets if entry.runtime_data.protocol.capabilities.led]
+    skipped = [entry.title for entry in targets if entry not in capable]
+    if not capable:
+        raise HomeAssistantError(
+            "Cannot flash the LED of " + ", ".join(skipped) + ": its protocol has no LED support"
+        )
+    if skipped:
+        _LOGGER.debug("flash_led skips tags without an LED: %s", ", ".join(skipped))
+    results = await asyncio.gather(
+        *(
+            _flash_entry(
+                hass,
+                entry,
+                service.data["rgb_color"],
+                service.data["interval_ms"],
+                service.data["duration_s"],
+            )
+            for entry in capable
+        ),
+        return_exceptions=True,
+    )
+    errors = [str(result) for result in results if isinstance(result, HomeAssistantError)]
+    unexpected = [
+        r for r in results if isinstance(r, BaseException) and not isinstance(r, HomeAssistantError)
+    ]
+    if unexpected:
+        if errors:
+            unexpected[0].add_note("Other targets failed: " + "; ".join(errors))
+        raise unexpected[0]
+    if errors:
+        raise HomeAssistantError("; ".join(errors))

@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "Dry Run",
           "description": "Generate the image without sending it to the device."
+        },
+        "led": {
+          "name": "LED flash",
+          "description": "Flash the tag's LED once the image is written, in the same connection (PickSmart / Gicisky only; other tags just write). Fields: rgb_color, interval_ms, duration_s; {} flashes white every 500 ms for 10 s. An LED failure never fails the write, and a skipped write (duplicate, locked) does not flash."
         }
       }
     },
@@ -42,10 +46,41 @@
           "name": "Dry Run",
           "description": "Generate the image without sending it to the device."
         },
+        "led": {
+          "name": "LED flash",
+          "description": "Flash the tag's LED once the image is written, in the same connection (PickSmart / Gicisky only; other tags just write). Fields: rgb_color, interval_ms, duration_s; {} flashes white every 500 ms for 10 s. An LED failure never fails the write, and a skipped write (duplicate, locked) does not flash."
+        },
         "debounce_override_ms": {
           "name": "Debounce Override",
           "description": "Override the configured debounce delay for this call (0 = immediate)."
         }
+      }
+    },
+    "flash_led": {
+      "name": "Flash LED",
+      "description": "Flash the LED of a tag, for example to find it. Only tags that have an LED (PickSmart / Gicisky) support it. Never touches the display or the write sensors.",
+      "fields": {
+        "rgb_color": {
+          "name": "Color",
+          "description": "Flash color as [r, g, b], 0-255. Each channel is only on (128 and up) or off, so there are 7 colors plus white. Default: white."
+        },
+        "interval_ms": {
+          "name": "Interval",
+          "description": "Time between flashes in milliseconds (100-65535). Default: 500."
+        },
+        "duration_s": {
+          "name": "Duration",
+          "description": "How long the LED flashes in seconds (1-3600). Default: 10."
+        }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "Color",
+        "interval_ms": "Interval (ms)",
+        "duration_s": "Duration (s)"
       }
     }
   },

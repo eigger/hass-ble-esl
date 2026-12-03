@@ -655,3 +655,168 @@ def test_pacing_applies_to_image_parts_not_the_handshake(monkeypatch):
         assert sleeps == [0.05] * trace.facts["parts"]  # one per part, none for the handshake
 
     asyncio.run(_test())
+
+
+# ── LED ──────────────────────────────────────────────────────────────────
+
+LED_FRAME = bytes.fromhex("22ffffff f4010a00 0000".replace(" ", ""))
+
+
+def _led_client(on_frame):
+    """A fake client; `on_frame(count, data, handler)` decides what the tag answers."""
+    mock_client = MagicMock()
+    sent: list[bytes] = []
+
+    async def mock_start_notify(char, handler):
+        mock_client._handler = handler
+
+    async def mock_write(char, data, response=False):
+        assert char == CMD_UUID
+        sent.append(bytes(data))
+        on_frame(len(sent), bytes(data), mock_client._handler)
+
+    mock_client.start_notify = AsyncMock(side_effect=mock_start_notify)
+    mock_client.stop_notify = AsyncMock()
+    mock_client.write_gatt_char = AsyncMock(side_effect=mock_write)
+    return mock_client, sent
+
+
+def test_picksmart_flash_led_is_acknowledged_by_the_echo(monkeypatch):
+    async def _test():
+        _fast_probe(monkeypatch)
+        client, sent = _led_client(lambda n, data, handler: handler(None, bytearray(data)))
+        trace = SessionTrace()
+        await PickSmartSession(client, CMD_UUID, IMG_UUID, MAC).flash_led(
+            (255, 255, 255), 500, 10, trace=trace
+        )
+        assert sent == [LED_FRAME]
+        assert trace.facts["led_probes"] == 1
+        assert "handshake" in trace.timings
+
+    asyncio.run(_test())
+
+
+def test_picksmart_flash_led_wrong_echo_is_an_error(monkeypatch):
+    async def _test():
+        _fast_probe(monkeypatch)
+        client, _ = _led_client(
+            lambda n, data, handler: handler(None, bytearray(b"\x22\x00\x00\x00\xf4\x01\x0a\0\0\0"))
+        )
+        with pytest.raises(PickSmartError, match="Unexpected LED response: 22000000f4010a000000"):
+            await PickSmartSession(client, CMD_UUID, IMG_UUID, MAC).flash_led(
+                (255, 255, 255), 500, 10
+            )
+
+    asyncio.run(_test())
+
+
+def test_picksmart_flash_led_resends_a_dropped_first_frame(monkeypatch):
+    async def _test():
+        _fast_probe(monkeypatch)
+
+        def answer(count, data, handler):
+            if count >= 2:
+                handler(None, bytearray(data))
+
+        client, sent = _led_client(answer)
+        trace = SessionTrace()
+        await PickSmartSession(client, CMD_UUID, IMG_UUID, MAC).flash_led(
+            (255, 255, 255), 500, 10, trace=trace
+        )
+        assert sent == [LED_FRAME, LED_FRAME]
+        assert trace.facts["led_probes"] == 2
+
+    asyncio.run(_test())
+
+
+def test_picksmart_flash_led_hung_write_is_not_probed_again(monkeypatch):
+    """A write that never returns is the adapter, not a silent tag: WriteTimeout after one write."""
+
+    async def _test():
+        _fast_probe(monkeypatch)
+        monkeypatch.setattr(f"{WRITER}.REPLY_TIMEOUT_S", 0.05)
+
+        client, sent = _led_client(lambda *a: None)
+
+        async def mock_write(char, data, response=False):
+            sent.append(bytes(data))
+            await asyncio.sleep(3600)
+
+        client.write_gatt_char = AsyncMock(side_effect=mock_write)
+        with pytest.raises(WriteTimeout) as info:
+            await PickSmartSession(client, CMD_UUID, IMG_UUID, MAC).flash_led(
+                (255, 255, 255), 500, 10
+            )
+        assert info.value.step == "LED" and len(sent) == 1
+
+    asyncio.run(_test())
+
+
+def test_picksmart_protocol_flash_led_connects_and_sends(monkeypatch):
+    """PickSmartProtocol.flash_led: ble_session, then the characteristic lookup, then the frame."""
+    import contextlib
+
+    from custom_components.ble_esl.esl_ble.picksmart import PickSmartProtocol
+
+    async def _test():
+        _fast_probe(monkeypatch)
+        client, sent = _led_client(lambda n, data, handler: handler(None, bytearray(data)))
+        char = lambda uuid: MagicMock(uuid=uuid)  # noqa: E731
+        client.services = [
+            MagicMock(
+                uuid="0000fef0-0000-1000-8000-00805f9b34fb",
+                characteristics=[char(IMG_UUID), char(CMD_UUID)],
+            )
+        ]
+        opened = []
+
+        @contextlib.asynccontextmanager
+        async def fake_session(ble_device, **kwargs):
+            opened.append((ble_device, kwargs))
+            yield client
+
+        monkeypatch.setattr("custom_components.ble_esl.esl_ble.picksmart.ble_session", fake_session)
+        device = MagicMock(address=MAC)
+        protocol = PickSmartProtocol()
+        await protocol.flash_led(
+            device, PRESETS["0x0033"], rgb=(255, 0, 0), interval_ms=500, duration_s=10
+        )
+        assert opened[0][0] is device
+        assert sent == [bytes.fromhex("22ff0000f4010a000000")]
+
+    asyncio.run(_test())
+
+
+def test_picksmart_after_write_sends_the_led_frame(monkeypatch):
+    """The hook of write_prepared(led=...): the same frame and lookup as flash_led."""
+    from custom_components.ble_esl.esl_ble.base import LedFlash
+    from custom_components.ble_esl.esl_ble.picksmart import PickSmartProtocol
+
+    async def _test():
+        _fast_probe(monkeypatch)
+        client, sent = _led_client(lambda n, data, handler: handler(None, bytearray(data)))
+        client.services = [
+            MagicMock(
+                uuid="0000fef0-0000-1000-8000-00805f9b34fb",
+                characteristics=[MagicMock(uuid=IMG_UUID), MagicMock(uuid=CMD_UUID)],
+            )
+        ]
+        await PickSmartProtocol().after_write(
+            client, MAC, PRESETS["0x0033"], led=LedFlash((0, 255, 0), 500, 10), trace=SessionTrace()
+        )
+        assert sent == [bytes.fromhex("2200ff00f4010a000000")]
+
+    asyncio.run(_test())
+
+
+def test_picksmart_flash_led_silent_tag_times_out(monkeypatch):
+    async def _test():
+        _fast_probe(monkeypatch)
+        client, sent = _led_client(lambda n, data, handler: None)
+        with pytest.raises(NotificationTimeout, match="No response from tag to the LED command"):
+            await PickSmartSession(client, CMD_UUID, IMG_UUID, MAC).flash_led(
+                (255, 255, 255), 500, 10
+            )
+        assert len(sent) == 3
+
+    asyncio.run(_test())

@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "试运行",
           "description": "仅生成图像，不发送到设备。"
+        },
+        "led": {
+          "name": "LED 闪烁",
+          "description": "写入图像后在同一连接中让标签的 LED 闪烁（仅 PickSmart / Gicisky；其他标签只写入）。字段：rgb_color、interval_ms、duration_s；{} 表示白色每 500 毫秒闪烁一次，持续 10 秒。LED 失败不会导致写入失败，被跳过的写入（重复、已锁定）不会闪烁。"
         }
       }
     },
@@ -42,10 +46,41 @@
           "name": "试运行",
           "description": "仅生成图像，不发送到设备。"
         },
+        "led": {
+          "name": "LED 闪烁",
+          "description": "写入图像后在同一连接中让标签的 LED 闪烁（仅 PickSmart / Gicisky；其他标签只写入）。字段：rgb_color、interval_ms、duration_s；{} 表示白色每 500 毫秒闪烁一次，持续 10 秒。LED 失败不会导致写入失败，被跳过的写入（重复、已锁定）不会闪烁。"
+        },
         "debounce_override_ms": {
           "name": "覆盖防抖",
           "description": "仅本次调用覆盖已配置的防抖延迟（0 = 立即）。"
         }
+      }
+    },
+    "flash_led": {
+      "name": "闪烁 LED",
+      "description": "让标签的 LED 闪烁，例如用于找到标签。仅支持带 LED 的标签（PickSmart / Gicisky）。不会影响显示屏或写入传感器。",
+      "fields": {
+        "rgb_color": {
+          "name": "颜色",
+          "description": "闪烁颜色，格式为 [r, g, b]，0-255。每个通道只有开（128 及以上）或关，因此有 7 种颜色加白色。默认：白色。"
+        },
+        "interval_ms": {
+          "name": "间隔",
+          "description": "两次闪烁之间的时间，单位毫秒（100-65535）。默认：500。"
+        },
+        "duration_s": {
+          "name": "持续时间",
+          "description": "LED 闪烁的时长，单位秒（1-3600）。默认：10。"
+        }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "颜色",
+        "interval_ms": "间隔（毫秒）",
+        "duration_s": "持续时间（秒）"
       }
     }
   },
