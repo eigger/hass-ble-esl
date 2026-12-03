@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "Prova",
           "description": "Genera l'immagine senza inviarla al dispositivo."
+        },
+        "led": {
+          "name": "Lampeggio del LED",
+          "description": "Fa lampeggiare il LED del tag dopo la scrittura dell'immagine, nella stessa connessione (solo PickSmart / Gicisky; gli altri tag scrivono soltanto). Campi: rgb_color, interval_ms, duration_s; {} lampeggia in bianco ogni 500 ms per 10 s. Un errore del LED non fa mai fallire la scrittura, e una scrittura saltata (duplicata, bloccata) non lampeggia."
         }
       }
     },
@@ -42,6 +46,10 @@
           "name": "Prova",
           "description": "Genera l'immagine senza inviarla al dispositivo."
         },
+        "led": {
+          "name": "Lampeggio del LED",
+          "description": "Fa lampeggiare il LED del tag dopo la scrittura dell'immagine, nella stessa connessione (solo PickSmart / Gicisky; gli altri tag scrivono soltanto). Campi: rgb_color, interval_ms, duration_s; {} lampeggia in bianco ogni 500 ms per 10 s. Un errore del LED non fa mai fallire la scrittura, e una scrittura saltata (duplicata, bloccata) non lampeggia."
+        },
         "debounce_override_ms": {
           "name": "Sovrascrivi debounce",
           "description": "Sovrascrive il ritardo di debounce configurato per questa chiamata (0 = immediato)."
@@ -64,6 +72,15 @@
           "name": "Durata",
           "description": "Per quanto tempo il LED lampeggia, in secondi (1-3600). Predefinito: 10."
         }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "Colore",
+        "interval_ms": "Intervallo (ms)",
+        "duration_s": "Durata (s)"
       }
     }
   },

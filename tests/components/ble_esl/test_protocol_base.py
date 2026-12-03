@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from blesession import session as session_mod
+from blesession import DeviceError, session as session_mod
 from blesession.testing import FakeClient, FakeDevice, fake_connect
 import pytest
 
@@ -87,6 +87,147 @@ class _Protocol(EslProtocol):
 
     async def write_session(self, client, address, preset, prepared, **kwargs):
         return WriteResult(success=True)
+
+
+class _LedProtocol(_Protocol):
+    id = "tled"
+    label = "TL"
+    capabilities = Capabilities(False, False, False, ("BWRY",), led=True)
+
+    def __init__(self, *, fail_write=False, hook_error=None):
+        self.events = []
+        self.fail_write = fail_write
+        self.hook_error = hook_error
+
+    async def write_session(self, client, address, preset, prepared, **kwargs):
+        self.events.append("write_session")
+        if self.fail_write:
+            kwargs["trace"].fail("transfer")
+            raise DeviceError("write failed")
+        return WriteResult(success=True)
+
+    async def after_write(self, client, address, preset, *, led, trace):
+        self.events.append(("after_write", client, led))
+        if self.hook_error is not None:
+            raise self.hook_error
+
+
+def _fake_session(monkeypatch, sessions):
+    import contextlib
+
+    @contextlib.asynccontextmanager
+    async def fake_session(ble_device, **kwargs):
+        sessions.append("open")
+        try:
+            yield "CLIENT"
+        finally:
+            sessions.append("close")
+
+    monkeypatch.setattr("custom_components.ble_esl.esl_ble.base.ble_session", fake_session)
+
+
+def _write(protocol, led):
+    device = type("D", (), {"address": "AA:BB:CC:DD:EE:FF"})()
+    trace = protocol.new_trace()
+    result = asyncio.run(protocol.write_prepared(device, PRESET, None, trace=trace, led=led))
+    return result, trace
+
+
+def test_write_prepared_flashes_in_the_same_session_after_the_write(monkeypatch):
+    from custom_components.ble_esl.esl_ble.base import LedFlash
+
+    sessions = []
+    _fake_session(monkeypatch, sessions)
+    led = LedFlash((0, 255, 0), 500, 5)
+    protocol = _LedProtocol()
+    result, trace = _write(protocol, led)
+    assert protocol.events == ["write_session", ("after_write", "CLIENT", led)]
+    assert sessions == ["open", "close"]
+    assert result.success and result.led == "flashed" and result.led_error is None
+    assert trace.facts["led"] == "flashed" and "led_s" in trace.facts
+
+
+def test_write_prepared_without_led_does_not_flash(monkeypatch):
+    _fake_session(monkeypatch, [])
+    protocol = _LedProtocol()
+    result, _ = _write(protocol, None)
+    assert protocol.events == ["write_session"] and result.led is None
+
+
+def test_write_prepared_never_flashes_after_a_failed_write(monkeypatch):
+    from custom_components.ble_esl.esl_ble.base import LedFlash
+
+    _fake_session(monkeypatch, [])
+    protocol = _LedProtocol(fail_write=True)
+    with pytest.raises(DeviceError, match="write failed"):
+        _write(protocol, LedFlash((255, 255, 255), 500, 10))
+    assert protocol.events == ["write_session"]
+
+
+@pytest.mark.parametrize("error", [DeviceError("no echo"), TimeoutError(), OSError("link lost")])
+def test_an_led_failure_does_not_fail_the_write(monkeypatch, error, caplog):
+    from custom_components.ble_esl.esl_ble.base import LedFlash
+
+    _fake_session(monkeypatch, [])
+    protocol = _LedProtocol(hook_error=error)
+    result, trace = _write(protocol, LedFlash((255, 255, 255), 500, 10))
+    assert result.success and result.led == "failed"
+    assert result.led_error == (str(error) or type(error).__name__)
+    assert trace.facts["led"] == "failed" and "no echo" not in str(trace.facts)
+    assert trace.failed_stage is None  # the write's own trace is not marked
+    assert "the LED flash failed" in caplog.text
+
+
+def test_a_protocol_without_an_led_is_unsupported_not_an_error(monkeypatch):
+    from custom_components.ble_esl.esl_ble.base import LedFlash
+
+    _fake_session(monkeypatch, [])
+
+    class Plain(_LedProtocol):
+        id = "tplain"
+        capabilities = Capabilities(False, False, False, ("BWRY",))
+
+    protocol = Plain()
+    result, _ = _write(protocol, LedFlash((255, 255, 255), 500, 10))
+    assert result.led == "unsupported" and protocol.events == ["write_session"]
+
+
+def test_a_hung_led_step_is_bounded_and_does_not_fail_the_write(monkeypatch):
+    from custom_components.ble_esl.esl_ble.base import LedFlash
+
+    _fake_session(monkeypatch, [])
+    monkeypatch.setattr("custom_components.ble_esl.esl_ble.base.LED_AFTER_WRITE_TIMEOUT_S", 0.05)
+
+    class Hung(_LedProtocol):
+        async def after_write(self, client, address, preset, *, led, trace):
+            await asyncio.sleep(3600)
+
+    result, trace = _write(Hung(), LedFlash((255, 255, 255), 500, 10))
+    assert result.success and result.led == "failed"
+    assert result.led_error == "TimeoutError" and trace.facts["led"] == "failed"
+
+
+def test_cancelling_the_led_step_propagates(monkeypatch):
+    from custom_components.ble_esl.esl_ble.base import LedFlash
+
+    _fake_session(monkeypatch, [])
+    protocol = _LedProtocol(hook_error=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        _write(protocol, LedFlash((255, 255, 255), 500, 10))
+
+
+def test_led_capability_without_an_after_write_hook_is_unsupported(monkeypatch):
+    from custom_components.ble_esl.esl_ble.base import LedFlash
+
+    _fake_session(monkeypatch, [])
+
+    class Forgot(_LedProtocol):
+        id = "tforgot"
+        after_write = EslProtocol.after_write
+
+    result, trace = _write(Forgot(), LedFlash((255, 255, 255), 500, 10))
+    assert result.success and result.led == "unsupported" and result.led_error is None
+    assert trace.facts["led"] == "unsupported"
 
 
 def test_flash_led_is_unsupported_by_default():

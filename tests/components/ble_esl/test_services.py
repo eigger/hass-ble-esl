@@ -43,9 +43,19 @@ from custom_components.ble_esl.const import (
     DATA_LOCK,
     DOMAIN,
 )
-from custom_components.ble_esl.esl_ble.base import STAGE_TRANSFER, WriteRefused, WriteResult
+from custom_components.ble_esl.esl_ble.base import (
+    STAGE_TRANSFER,
+    LedFlash,
+    WriteRefused,
+    WriteResult,
+)
 from custom_components.ble_esl.esl_ble.wolink.writer import WolinkError
-from custom_components.ble_esl.services import _likely_cause, _retry
+from custom_components.ble_esl.services import (
+    WRITE_GUARDED_SERVICE_SCHEMA,
+    WRITE_SERVICE_SCHEMA,
+    _likely_cause,
+    _retry,
+)
 from tests.components.ble_esl.bt import register_adapter, register_proxy
 from tests.components.ble_esl.conftest import IDENT, device_id_of, setup_entry, wolink_service_info
 from tests.components.ble_esl.writes import fail, ok
@@ -2195,3 +2205,153 @@ async def test_flash_led_works_while_the_write_lock_switch_is_on(
     )
     await flash(hass, device_id_of(hass))
     led_tag.assert_awaited_once()
+
+
+# ── led option of write / write_guarded ──────────────────────────────────
+
+
+@pytest.mark.parametrize("schema", [WRITE_SERVICE_SCHEMA, WRITE_GUARDED_SERVICE_SCHEMA])
+def test_led_option_schema(schema) -> None:
+    assert "led" not in schema({"payload": []})
+    assert schema({"payload": [], "led": {}})["led"] == LedFlash((255, 255, 255), 500, 10)
+    assert schema({"payload": [], "led": None})["led"] == LedFlash((255, 255, 255), 500, 10)
+    assert schema({"payload": [], "led": {"rgb_color": [200, 127, 0], "interval_ms": 250}})[
+        "led"
+    ] == LedFlash((255, 0, 0), 250, 10)
+    assert schema({"payload": [], "led": {"duration_s": 3600, "interval_ms": 65535}})[
+        "led"
+    ] == LedFlash((255, 255, 255), 65535, 3600)
+
+
+@pytest.mark.parametrize(
+    "led",
+    [
+        "white",
+        [255, 0, 0],
+        {"rgb_color": [127, 0, 0]},  # black once rounded
+        {"rgb_color": [255, 0]},
+        {"interval_ms": 99},
+        {"interval_ms": 65536},
+        {"duration_s": 0},
+        {"duration_s": 3601},
+        {"colour": [255, 0, 0]},  # unknown key
+    ],
+)
+def test_led_option_schema_rejects(led) -> None:
+    with pytest.raises(vol.Invalid):
+        WRITE_SERVICE_SCHEMA({"payload": [], "led": led})
+
+
+@pytest.mark.parametrize("service", ["write", "write_guarded"])
+async def test_write_hands_the_led_to_the_protocol(
+    hass: HomeAssistant, wolink_entry, tag_writer, service
+) -> None:
+    device_id = device_id_of(hass)
+    await call(
+        hass, service, device_id, debounce_override_ms=0
+    ) if service == "write_guarded" else await call(hass, service, device_id)
+    assert "led" not in tag_writer.write_prepared.await_args.kwargs
+
+    await call(
+        hass,
+        service,
+        device_id,
+        led={"rgb_color": [0, 255, 0], "duration_s": 5},
+        payload=text_payload("again"),
+    )
+    assert tag_writer.write_prepared.await_args.kwargs["led"] == LedFlash((0, 255, 0), 500, 5)
+
+
+async def test_empty_led_reaches_the_protocol_with_the_defaults(
+    hass: HomeAssistant, wolink_entry, tag_writer
+) -> None:
+    await call(hass, "write", device_id_of(hass), led={})
+    assert tag_writer.write_prepared.await_args.kwargs["led"] == LedFlash((255, 255, 255), 500, 10)
+
+
+async def test_write_response_reports_the_led_outcome(
+    hass: HomeAssistant, wolink_entry, tag_writer
+) -> None:
+    device_id = device_id_of(hass)
+    for outcome, error in (("flashed", None), ("unsupported", None), ("failed", "no echo")):
+        tag_writer.write_result = WriteResult(success=True, led=outcome, led_error=error)
+        response = await respond(hass, "write", device_id, led={}, payload=text_payload(outcome))
+        result = response[device_id]
+        assert result["status"] == "written" and result["attempts"] == 1
+        assert result["led"] == outcome
+        assert result.get("led_error") == error
+
+    tag_writer.write_result = WriteResult(success=True)
+    response = await respond(hass, "write", device_id, payload=text_payload("plain"))
+    assert "led" not in response[device_id] and "led_error" not in response[device_id]
+
+
+async def test_debounced_write_flashes_with_the_last_calls_led(
+    hass: HomeAssistant, enable_bluetooth, tag_writer, freezer
+) -> None:
+    await setup_entry(hass)
+    device_id = device_id_of(hass)
+    await call(
+        hass,
+        "write_guarded",
+        device_id,
+        led={"rgb_color": [255, 0, 0]},
+        payload=text_payload("a"),
+        debounce_override_ms=5000,
+    )
+    await call(
+        hass, "write_guarded", device_id, payload=text_payload("b"), debounce_override_ms=5000
+    )
+    await call(
+        hass,
+        "write_guarded",
+        device_id,
+        led={"rgb_color": [0, 0, 255]},
+        payload=text_payload("c"),
+        debounce_override_ms=5000,
+    )
+
+    await advance(hass, freezer, 6)
+
+    assert tag_writer.write_prepared.await_count == 1
+    assert tag_writer.write_prepared.await_args.kwargs["led"].rgb == (0, 0, 255)
+
+    await call(
+        hass,
+        "write_guarded",
+        device_id,
+        led={},
+        payload=text_payload("d"),
+        debounce_override_ms=5000,
+    )
+    await call(
+        hass, "write_guarded", device_id, payload=text_payload("e"), debounce_override_ms=5000
+    )
+    await advance(hass, freezer, 6)
+    assert "led" not in tag_writer.write_prepared.await_args.kwargs  # the last call had none
+
+
+async def test_dry_run_and_duplicates_never_flash(
+    hass: HomeAssistant, enable_bluetooth, tag_writer
+) -> None:
+    await setup_entry(hass, options={CONF_PREVENT_DUPLICATE_SEND: True})
+    device_id = device_id_of(hass)
+
+    await call(hass, "write", device_id, dry_run=True, led={})
+    await call(hass, "write_guarded", device_id, dry_run=True, led={})
+    assert tag_writer.write_prepared.await_count == 0
+
+    await call(hass, "write_guarded", device_id, debounce_override_ms=0)
+    response = await respond(hass, "write_guarded", device_id, led={}, debounce_override_ms=0)
+    assert response[device_id] == {"status": "duplicate"}
+    assert tag_writer.write_prepared.await_count == 1
+    assert "led" not in tag_writer.write_prepared.await_args.kwargs
+
+
+async def test_a_failed_write_keeps_its_led_out_of_the_response(
+    hass: HomeAssistant, wolink_entry, tag_writer
+) -> None:
+    tag_writer.write_result = WriteResult(success=False, error="boom")
+    response = await respond(hass, "write", device_id_of(hass), led={})
+    assert response[device_id_of(hass)]["status"] == "failed"
+    assert "led" not in response[device_id_of(hass)]

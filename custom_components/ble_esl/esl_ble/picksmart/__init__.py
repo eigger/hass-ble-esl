@@ -13,6 +13,7 @@ from ..base import (
     Capabilities,
     DevicePreset,
     EslProtocol,
+    LedFlash,
 )
 from . import writer
 from .const import MANUFACTURER_ID
@@ -21,6 +22,7 @@ from .parser import PickSmartBluetoothDeviceData, is_picksmart_advertisement
 from .wire import parse_advertisement
 
 if TYPE_CHECKING:
+    from bleak import BleakClient
     from bleak.backends.device import BLEDevice
     from home_assistant_bluetooth import BluetoothServiceInfoBleak
 
@@ -42,6 +44,20 @@ class PickSmartProtocol(EslProtocol):
     parser_cls = PickSmartBluetoothDeviceData
     prepare_image = staticmethod(writer.prepare)
     write_session = staticmethod(writer.write_session)
+
+    async def after_write(
+        self,
+        client: BleakClient,
+        address: str,
+        preset: DevicePreset,
+        *,
+        led: LedFlash,
+        trace: SessionTrace,
+    ) -> None:
+        """Flash the LED over the write's link, the way flash_led() does."""
+        await writer.flash_led(
+            client, address, led.rgb, led.interval_ms, led.duration_s, trace=trace
+        )
 
     async def flash_led(
         self,

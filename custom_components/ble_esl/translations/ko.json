@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "테스트 실행",
           "description": "기기에 전송하지 않고 이미지만 생성합니다."
+        },
+        "led": {
+          "name": "LED 깜박임",
+          "description": "이미지를 쓴 뒤 같은 연결에서 태그의 LED를 깜박입니다(PickSmart / Gicisky만, 다른 태그는 쓰기만 함). 필드: rgb_color, interval_ms, duration_s. {}는 흰색을 500 ms 간격으로 10초 깜박입니다. LED 실패가 쓰기를 실패시키지 않으며, 건너뛴 쓰기(중복, 잠금)는 깜박이지 않습니다."
         }
       }
     },
@@ -42,6 +46,10 @@
           "name": "테스트 실행",
           "description": "기기에 전송하지 않고 이미지만 생성합니다."
         },
+        "led": {
+          "name": "LED 깜박임",
+          "description": "이미지를 쓴 뒤 같은 연결에서 태그의 LED를 깜박입니다(PickSmart / Gicisky만, 다른 태그는 쓰기만 함). 필드: rgb_color, interval_ms, duration_s. {}는 흰색을 500 ms 간격으로 10초 깜박입니다. LED 실패가 쓰기를 실패시키지 않으며, 건너뛴 쓰기(중복, 잠금)는 깜박이지 않습니다."
+        },
         "debounce_override_ms": {
           "name": "디바운스 재정의",
           "description": "이번 호출에 한해 설정된 디바운스 지연을 재정의합니다(0 = 즉시)."
@@ -64,6 +72,15 @@
           "name": "지속 시간",
           "description": "LED가 깜박이는 시간(초, 1-3600). 기본값: 10."
         }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "색상",
+        "interval_ms": "간격 (ms)",
+        "duration_s": "지속 시간 (초)"
       }
     }
   },

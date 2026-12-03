@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "Testlauf",
           "description": "Erzeugt das Bild, ohne es an das Gerät zu senden."
+        },
+        "led": {
+          "name": "LED-Blinken",
+          "description": "Lässt die LED des Tags nach dem Schreiben des Bildes in derselben Verbindung blinken (nur PickSmart / Gicisky; andere Tags schreiben nur). Felder: rgb_color, interval_ms, duration_s; {} blinkt 10 s lang weiß alle 500 ms. Ein LED-Fehler lässt das Schreiben nie scheitern; ein übersprungenes Schreiben (Duplikat, gesperrt) blinkt nicht."
         }
       }
     },
@@ -42,6 +46,10 @@
           "name": "Testlauf",
           "description": "Erzeugt das Bild, ohne es an das Gerät zu senden."
         },
+        "led": {
+          "name": "LED-Blinken",
+          "description": "Lässt die LED des Tags nach dem Schreiben des Bildes in derselben Verbindung blinken (nur PickSmart / Gicisky; andere Tags schreiben nur). Felder: rgb_color, interval_ms, duration_s; {} blinkt 10 s lang weiß alle 500 ms. Ein LED-Fehler lässt das Schreiben nie scheitern; ein übersprungenes Schreiben (Duplikat, gesperrt) blinkt nicht."
+        },
         "debounce_override_ms": {
           "name": "Entprellung überschreiben",
           "description": "Überschreibt die konfigurierte Entprellverzögerung für diesen Aufruf (0 = sofort)."
@@ -64,6 +72,15 @@
           "name": "Dauer",
           "description": "Wie lange die LED blinkt, in Sekunden (1-3600). Standard: 10."
         }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "Farbe",
+        "interval_ms": "Intervall (ms)",
+        "duration_s": "Dauer (s)"
       }
     }
   },

@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "試執行",
           "description": "僅產生影像，不傳送到裝置。"
+        },
+        "led": {
+          "name": "LED 閃爍",
+          "description": "寫入影像後在同一連線中讓標籤的 LED 閃爍（僅 PickSmart / Gicisky；其他標籤只寫入）。欄位：rgb_color、interval_ms、duration_s；{} 表示白色每 500 毫秒閃爍一次，持續 10 秒。LED 失敗不會導致寫入失敗，被略過的寫入（重複、已鎖定）不會閃爍。"
         }
       }
     },
@@ -42,6 +46,10 @@
           "name": "試執行",
           "description": "僅產生影像，不傳送到裝置。"
         },
+        "led": {
+          "name": "LED 閃爍",
+          "description": "寫入影像後在同一連線中讓標籤的 LED 閃爍（僅 PickSmart / Gicisky；其他標籤只寫入）。欄位：rgb_color、interval_ms、duration_s；{} 表示白色每 500 毫秒閃爍一次，持續 10 秒。LED 失敗不會導致寫入失敗，被略過的寫入（重複、已鎖定）不會閃爍。"
+        },
         "debounce_override_ms": {
           "name": "覆寫防彈跳",
           "description": "僅本次呼叫覆寫已設定的防彈跳延遲（0 = 立即）。"
@@ -64,6 +72,15 @@
           "name": "持續時間",
           "description": "LED 閃爍的時長，單位秒（1-3600）。預設：10。"
         }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "顏色",
+        "interval_ms": "間隔（毫秒）",
+        "duration_s": "持續時間（秒）"
       }
     }
   },

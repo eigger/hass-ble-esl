@@ -787,6 +787,28 @@ def test_picksmart_protocol_flash_led_connects_and_sends(monkeypatch):
     asyncio.run(_test())
 
 
+def test_picksmart_after_write_sends_the_led_frame(monkeypatch):
+    """The hook of write_prepared(led=...): the same frame and lookup as flash_led."""
+    from custom_components.ble_esl.esl_ble.base import LedFlash
+    from custom_components.ble_esl.esl_ble.picksmart import PickSmartProtocol
+
+    async def _test():
+        _fast_probe(monkeypatch)
+        client, sent = _led_client(lambda n, data, handler: handler(None, bytearray(data)))
+        client.services = [
+            MagicMock(
+                uuid="0000fef0-0000-1000-8000-00805f9b34fb",
+                characteristics=[MagicMock(uuid=IMG_UUID), MagicMock(uuid=CMD_UUID)],
+            )
+        ]
+        await PickSmartProtocol().after_write(
+            client, MAC, PRESETS["0x0033"], led=LedFlash((0, 255, 0), 500, 10), trace=SessionTrace()
+        )
+        assert sent == [bytes.fromhex("2200ff00f4010a000000")]
+
+    asyncio.run(_test())
+
+
 def test_picksmart_flash_led_silent_tag_times_out(monkeypatch):
     async def _test():
         _fast_probe(monkeypatch)

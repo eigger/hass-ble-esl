@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "テスト実行",
           "description": "デバイスに送信せず画像の生成のみ行います。"
+        },
+        "led": {
+          "name": "LED 点滅",
+          "description": "画像の書き込み後、同じ接続でタグの LED を点滅させます（PickSmart / Gicisky のみ。他のタグは書き込みのみ）。フィールド: rgb_color、interval_ms、duration_s。{} は白を 500 ms 間隔で 10 秒点滅します。LED の失敗で書き込みが失敗することはなく、スキップされた書き込み（重複、ロック）では点滅しません。"
         }
       }
     },
@@ -42,6 +46,10 @@
           "name": "テスト実行",
           "description": "デバイスに送信せず画像の生成のみ行います。"
         },
+        "led": {
+          "name": "LED 点滅",
+          "description": "画像の書き込み後、同じ接続でタグの LED を点滅させます（PickSmart / Gicisky のみ。他のタグは書き込みのみ）。フィールド: rgb_color、interval_ms、duration_s。{} は白を 500 ms 間隔で 10 秒点滅します。LED の失敗で書き込みが失敗することはなく、スキップされた書き込み（重複、ロック）では点滅しません。"
+        },
         "debounce_override_ms": {
           "name": "デバウンスの上書き",
           "description": "この呼び出しに限り、設定済みのデバウンス遅延を上書きします（0 = 即時）。"
@@ -64,6 +72,15 @@
           "name": "継続時間",
           "description": "LED を点滅させる時間（秒、1-3600）。既定値: 10。"
         }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "色",
+        "interval_ms": "間隔 (ms)",
+        "duration_s": "継続時間 (秒)"
       }
     }
   },

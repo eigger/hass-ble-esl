@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "Próba",
           "description": "Generuje obraz bez wysyłania go do urządzenia."
+        },
+        "led": {
+          "name": "Miganie diody LED",
+          "description": "Miga diodą LED znacznika po zapisaniu obrazu, w tym samym połączeniu (tylko PickSmart / Gicisky; inne znaczniki tylko zapisują). Pola: rgb_color, interval_ms, duration_s; {} miga na biało co 500 ms przez 10 s. Błąd diody nigdy nie powoduje niepowodzenia zapisu, a pominięty zapis (duplikat, zablokowany) nie miga."
         }
       }
     },
@@ -42,6 +46,10 @@
           "name": "Próba",
           "description": "Generuje obraz bez wysyłania go do urządzenia."
         },
+        "led": {
+          "name": "Miganie diody LED",
+          "description": "Miga diodą LED znacznika po zapisaniu obrazu, w tym samym połączeniu (tylko PickSmart / Gicisky; inne znaczniki tylko zapisują). Pola: rgb_color, interval_ms, duration_s; {} miga na biało co 500 ms przez 10 s. Błąd diody nigdy nie powoduje niepowodzenia zapisu, a pominięty zapis (duplikat, zablokowany) nie miga."
+        },
         "debounce_override_ms": {
           "name": "Nadpisz odbicie",
           "description": "Nadpisuje skonfigurowane opóźnienie odbicia dla tego wywołania (0 = natychmiast)."
@@ -64,6 +72,15 @@
           "name": "Czas trwania",
           "description": "Jak długo dioda miga, w sekundach (1-3600). Domyślnie: 10."
         }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "Kolor",
+        "interval_ms": "Interwał (ms)",
+        "duration_s": "Czas trwania (s)"
       }
     }
   },

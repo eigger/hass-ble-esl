@@ -11,6 +11,7 @@ from ..base import (
     Capabilities,
     DevicePreset,
     EslProtocol,
+    LedFlash,
     WriteRefused,
     WriteResult,
 )
@@ -94,6 +95,7 @@ class XteProtocol(EslProtocol):
         *,
         pacing_s: float = 0.0,
         trace: SessionTrace | None = None,
+        led: LedFlash | None = None,
     ) -> WriteResult:
         # Only catalog geometry is packed correctly; refuse anything else, and
         # the tag types with an unimplemented pixel layout, before connecting.
@@ -110,7 +112,7 @@ class XteProtocol(EslProtocol):
                 f"XTE device number {seen} uses a pixel layout that is not implemented"
             )
         return await super().write_prepared(
-            ble_device, preset, prepared, pacing_s=pacing_s, trace=trace
+            ble_device, preset, prepared, pacing_s=pacing_s, trace=trace, led=led
         )
 
 

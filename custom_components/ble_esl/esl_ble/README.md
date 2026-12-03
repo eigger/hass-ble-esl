@@ -65,6 +65,7 @@ class FooProtocol(EslProtocol):
 | `refine_preset(preset, info)` | when the advertisement names the model | e.g. PickSmart's firmware quirks |
 | `write_prepared()` | rarely | to refuse before connecting (raise `WriteRefused`; XTE). `write_session()` may raise it too once connected (ETAG) |
 | `read_status()` | optional | status query without a write |
+| `after_write(client, address, preset, *, led, trace)` | optional | flash the LED over the write's open link (`write_prepared(led=...)` calls it after `write_session` succeeded, only with `capabilities.led`). Raise on failure: the caller only logs it and notes it on the trace/result, it never fails or retries the write |
 | `flash_led(ble_device, preset, *, rgb, interval_ms, duration_s, trace=)` | optional | flash the tag's LED (PickSmart). Connect with `ble_session()` like `write_prepared()`, raise on failure; also set `capabilities.led = True`. The default raises `FeatureUnsupported` |
 
 `presets()`, `preset_for()`, `supported()`, `create_parser()` and `brand` are

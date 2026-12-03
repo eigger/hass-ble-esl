@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "Simulación",
           "description": "Genera la imagen sin enviarla al dispositivo."
+        },
+        "led": {
+          "name": "Parpadeo del LED",
+          "description": "Hace parpadear el LED de la etiqueta tras escribir la imagen, en la misma conexión (solo PickSmart / Gicisky; las demás solo escriben). Campos: rgb_color, interval_ms, duration_s; {} parpadea en blanco cada 500 ms durante 10 s. Un fallo del LED nunca hace fallar la escritura, y una escritura omitida (duplicada, bloqueada) no parpadea."
         }
       }
     },
@@ -42,6 +46,10 @@
           "name": "Simulación",
           "description": "Genera la imagen sin enviarla al dispositivo."
         },
+        "led": {
+          "name": "Parpadeo del LED",
+          "description": "Hace parpadear el LED de la etiqueta tras escribir la imagen, en la misma conexión (solo PickSmart / Gicisky; las demás solo escriben). Campos: rgb_color, interval_ms, duration_s; {} parpadea en blanco cada 500 ms durante 10 s. Un fallo del LED nunca hace fallar la escritura, y una escritura omitida (duplicada, bloqueada) no parpadea."
+        },
         "debounce_override_ms": {
           "name": "Anular antirrebote",
           "description": "Anula el retardo antirrebote configurado para esta llamada (0 = inmediato)."
@@ -64,6 +72,15 @@
           "name": "Duración",
           "description": "Cuánto parpadea el LED, en segundos (1-3600). Predeterminado: 10."
         }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "Color",
+        "interval_ms": "Intervalo (ms)",
+        "duration_s": "Duración (s)"
       }
     }
   },

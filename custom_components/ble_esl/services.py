@@ -76,6 +76,7 @@ from .esl_ble.base import (
     RETRY_BACKOFF_S,
     STAGE_MAP,
     DevicePreset,
+    LedFlash,
     led_channels,
 )
 from .esl_ble.wolink.const import ERROR_UNLOCK_FAILED
@@ -137,21 +138,6 @@ def _color(value: Any) -> str:
 
 _COLOR_NAMES = ("white", "black", "red", "yellow")
 
-# Known keys are validated; anything else (the entity/device/area target and
-# keys from older automations) passes through untouched.
-WRITE_SERVICE_SCHEMA = vol.Schema(
-    {
-        vol.Required("payload"): list,
-        vol.Optional("rotate"): vol.All(vol.Coerce(int), vol.In((0, 90, 180, 270))),
-        vol.Optional("background"): _color,
-        vol.Optional("dry_run"): cv.boolean,
-    },
-    extra=vol.ALLOW_EXTRA,
-)
-WRITE_GUARDED_SERVICE_SCHEMA = WRITE_SERVICE_SCHEMA.extend(
-    {vol.Optional("debounce_override_ms"): vol.All(vol.Coerce(int), vol.Range(min=0))}
-)
-
 
 def _led_color(value: Any) -> tuple[int, int, int]:
     """[r, g, b] 0-255, reduced to what the LED can show: each channel on or off."""
@@ -165,18 +151,48 @@ def _led_color(value: Any) -> tuple[int, int, int]:
     return channels
 
 
+# The LED fields of ble_esl.flash_led and of the `led` option of write / write_guarded.
+_LED_FIELDS = {
+    vol.Optional("rgb_color", default=(255, 255, 255)): _led_color,
+    vol.Optional("interval_ms", default=500): vol.All(
+        vol.Coerce(int), vol.Range(min=100, max=65535)
+    ),
+    vol.Optional("duration_s", default=10): vol.All(vol.Coerce(int), vol.Range(min=1, max=3600)),
+}
+_LED_SCHEMA = vol.Schema(_LED_FIELDS)
+
+
+def _led_flash(value: Any) -> LedFlash:
+    """The `led` option: `{}` is the defaults (white, 500 ms, 10 s)."""
+    if value is None:  # a bare `led:` in YAML
+        value = {}
+    if not isinstance(value, Mapping):
+        raise vol.Invalid("led must be a mapping of rgb_color, interval_ms and duration_s")
+    fields = _LED_SCHEMA(dict(value))
+    return LedFlash(fields["rgb_color"], fields["interval_ms"], fields["duration_s"])
+
+
 FLASH_LED_SERVICE_SCHEMA = vol.Schema(
-    {
-        vol.Optional("rgb_color", default=(255, 255, 255)): _led_color,
-        vol.Optional("interval_ms", default=500): vol.All(
-            vol.Coerce(int), vol.Range(min=100, max=65535)
-        ),
-        vol.Optional("duration_s", default=10): vol.All(
-            vol.Coerce(int), vol.Range(min=1, max=3600)
-        ),
-    },
+    _LED_FIELDS,
     extra=vol.ALLOW_EXTRA,  # the entity/device/area target
 )
+
+# Known keys are validated; anything else (the entity/device/area target and
+# keys from older automations) passes through untouched.
+WRITE_SERVICE_SCHEMA = vol.Schema(
+    {
+        vol.Required("payload"): list,
+        vol.Optional("rotate"): vol.All(vol.Coerce(int), vol.In((0, 90, 180, 270))),
+        vol.Optional("background"): _color,
+        vol.Optional("dry_run"): cv.boolean,
+        vol.Optional("led"): _led_flash,
+    },
+    extra=vol.ALLOW_EXTRA,
+)
+WRITE_GUARDED_SERVICE_SCHEMA = WRITE_SERVICE_SCHEMA.extend(
+    {vol.Optional("debounce_override_ms"): vol.All(vol.Coerce(int), vol.Range(min=0))}
+)
+
 
 #: One attempt: connecting retries for ~40 s on a silent tag, the command itself
 #: takes about a second.
@@ -277,6 +293,10 @@ class WriteOutcome:
     duration_s: float | None = None
     delay_ms: int | None = None
     timing: dict[str, float | int | bool | str] | None = None
+    led: Literal["flashed", "failed", "unsupported"] | None = None
+    """Only when the write asked for an LED flash (`led`): "flashed", "failed" (the image
+    is on the tag all the same, see `led_error`) or "unsupported" (the tag has no LED)."""
+    led_error: str | None = None
 
     def as_response(self) -> dict[str, Any]:
         return {k: v for k, v in dataclasses.asdict(self).items() if v is not None}
@@ -367,6 +387,9 @@ class WriteJob:
     ble_esl.write always sends, so it leaves this False."""
     generation: int | None = None
     """Set for debounced writes; compared under the lock (see run_ble_write)."""
+    led: LedFlash | None = None
+    """Flash the LED in the write's own connection once the image is on the tag.
+    A debounced write runs its own call's value (the last call wins, like its payload)."""
     prepared: Future[Any] | None = field(default=None, repr=False)
     """The encode future, started before queueing on the BLE lock."""
 
@@ -471,6 +494,7 @@ async def build_write_job_from_data(
         image=image,
         image_png=image_png,
         max_retries=int(options.get(CONF_RETRY_COUNT, DEFAULT_RETRY_COUNT)),
+        led=service_data.get("led"),
     )
 
 
@@ -619,12 +643,15 @@ async def _attempt(
     # The encode was started before the BLE lock was taken; the protocol
     # awaits it once the link is up, and a retry awaits the same future
     # again instead of re-encoding.
+    # Only passed when asked for, so a stub or protocol that knows nothing of it is unaffected.
+    extra = {"led": job.led} if job.led is not None else {}
     return await job.data.protocol.write_prepared(
         ble_device,
         job.preset,
         job.prepared,
         pacing_s=pacing_s,
         trace=attempt.trace,
+        **extra,
     )
 
 
@@ -771,6 +798,8 @@ async def execute_write(hass: HomeAssistant, job: WriteJob) -> WriteOutcome:
                         attempts=last.number,
                         duration_s=round(time.monotonic() - data.start_time, 2),
                         timing=timing,
+                        led=result.led,
+                        led_error=result.led_error,
                     )
                 # Session-based protocols (e.g. easyTag) report battery/temp
                 # in the write result; others update passively from adverts.
@@ -789,6 +818,8 @@ async def execute_write(hass: HomeAssistant, job: WriteJob) -> WriteOutcome:
                     attempts=last.number,
                     duration_s=round(time.monotonic() - data.start_time, 2),
                     timing=timing,
+                    led=result.led,
+                    led_error=result.led_error,
                 )
 
             assert last.error is not None

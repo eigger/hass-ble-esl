@@ -4,7 +4,9 @@
 
 ### Added
 
-- **`ble_esl.flash_led` action** flashes a tag's LED, for example to find it: `rgb_color` (default white), `interval_ms` (100-65535, default 500) and `duration_s` (1-3600, default 10). Supported on PickSmart (Gicisky) tags, tested on a 2.9" BWRY; other tags are skipped. Each colour channel is only on or off (128 and up is on), so there are seven colours plus white. It is not a write: it leaves the display, the write sensors and the **Write Lock** alone, waits for an image write on the same tag, and is not admin-only (#389).
+- **`ble_esl.flash_led` action** flashes a tag's LED, for example to find it: `rgb_color` (default white), `interval_ms` (100-65535, default 500) and `duration_s` (1-3600, default 10). Supported on PickSmart (Gicisky) tags, tested on a 2.9" BWRY; other tags are skipped. Each colour channel is only on or off (128 and up is on), so there are seven colours plus white. It is not a write: it leaves the display, the write sensors and the **Write Lock** alone, waits for an image write on the same tag, and is not admin-only (#389, #390).
+
+- **`led` option for `ble_esl.write` and `ble_esl.write_guarded`** flashes the LED right after the image is written, in the same Bluetooth connection (`led: {}` is white, 500 ms, 10 s; or give `rgb_color`, `interval_ms`, `duration_s`). It never fails the write: the response reports `led: flashed`, `failed` (with `led_error`) or `unsupported`, and nothing flashes for `dry_run` or a skipped write (`duplicate`, `locked`) (#390).
 
 ## 2.0.1
 

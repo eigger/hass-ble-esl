@@ -7,6 +7,7 @@ import asyncio
 from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass, field
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 from bleak import BleakClient
@@ -117,6 +118,21 @@ class Capabilities:
     """The tag can flash its LED on request (see EslProtocol.flash_led)."""
 
 
+@dataclass(frozen=True)
+class LedFlash:
+    """An LED flash to run right after a successful write: `rgb` channels already
+    on (255) or off (0), see led_channels()."""
+
+    rgb: tuple[int, int, int]
+    interval_ms: int
+    duration_s: int
+
+
+LED_AFTER_WRITE_TIMEOUT_S = 20.0
+"""Bound on the LED step after a write. The image is already on the tag, so a
+slow LED must not eat the attempt's budget and cancel (and retry) the write."""
+
+
 @dataclass
 class AdvertisementInfo:
     """Information extracted from a Bluetooth advertisement."""
@@ -141,6 +157,10 @@ class WriteResult:
     temperature_c: int | None = None
     error: str | None = None
     """Only for read_status() on a protocol without one ("not supported")."""
+    led: str | None = None
+    """Only when the write asked for an LED flash: "flashed", "failed" or "unsupported"."""
+    led_error: str | None = None
+    """Why the flash failed; the write itself still succeeded."""
 
 
 class WriteRefused(DeviceError):
@@ -305,6 +325,7 @@ class EslProtocol(ABC):
         write_prepared()  to refuse before connecting (raise WriteRefused; see XTE)
         read_status()     status query without a write
         flash_led()       flash the tag's LED (set capabilities.led = True too)
+        after_write()     flash the LED inside the write's own connection
 
     presets() / preset_for() / supported() / create_parser() / brand are
     derived from the class attributes and should not be overridden.
@@ -444,6 +465,7 @@ class EslProtocol(ABC):
         *,
         pacing_s: float = 0.0,
         trace: SessionTrace | None = None,
+        led: LedFlash | None = None,
     ) -> WriteResult:
         """Connect and write an already-scheduled encode.
 
@@ -451,10 +473,14 @@ class EslProtocol(ABC):
         retry. Every failure raises — connecting included — with the stage
         it happened in recorded on `trace`; the integration's attempt loop
         turns that into the failure sensors and decides about a retry.
+
+        With `led`, the LED flashes in the same connection once the write
+        succeeded (see _flash_after_write): its outcome is on the result and
+        never fails the write.
         """
         trace = trace if trace is not None else self.new_trace()
         async with ble_session(ble_device, trace=trace, max_attempts=CONNECT_ATTEMPTS) as client:
-            return await self.write_session(
+            result = await self.write_session(
                 client,
                 ble_device.address,
                 preset,
@@ -462,6 +488,72 @@ class EslProtocol(ABC):
                 pacing_s=pacing_s,
                 trace=trace,
             )
+            if led is not None:
+                await self._flash_after_write(
+                    client, ble_device.address, preset, led, result, trace
+                )
+            return result
+
+    async def _flash_after_write(
+        self,
+        client: BleakClient,
+        address: str,
+        preset: DevicePreset,
+        led: LedFlash,
+        result: WriteResult,
+        trace: SessionTrace,
+    ) -> None:
+        """Run the after_write() hook; whatever goes wrong is only noted.
+
+        The image is on the tag by now, so nothing here may raise (the
+        integration would retry the whole write). The LED gets a trace of its
+        own, so a failure does not mark the write's trace, and a bound of
+        its own, so a stuck LED cannot use up the attempt's time.
+        """
+        if not self.capabilities.led:
+            _LOGGER.debug("%s: %s tags have no LED, not flashing", address, self.label)
+            result.led = "unsupported"
+            trace.note(led="unsupported")
+            return
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(LED_AFTER_WRITE_TIMEOUT_S):
+                await self.after_write(client, address, preset, led=led, trace=SessionTrace())
+        except asyncio.CancelledError:
+            raise
+        except FeatureUnsupported:
+            # The protocol claims an LED but has no after_write(): same as no LED.
+            _LOGGER.debug("%s: %s does not implement after_write()", address, self.label)
+            result.led = "unsupported"
+            trace.note(led="unsupported")
+        except Exception as err:
+            reason = str(err) or type(err).__name__
+            _LOGGER.warning("%s: written, but the LED flash failed: %s", address, reason)
+            result.led, result.led_error = "failed", reason
+            trace.note(led="failed")
+        else:
+            result.led = "flashed"
+            trace.note(led="flashed")
+        trace.note(led_s=round(time.monotonic() - started, 2))
+
+    async def after_write(
+        self,
+        client: BleakClient,
+        address: str,
+        preset: DevicePreset,
+        *,
+        led: LedFlash,
+        trace: SessionTrace,
+    ) -> None:
+        """Optional: flash the LED over the write's open link, after it succeeded.
+
+        Only called for a protocol with `capabilities.led` and only when the
+        write asked for it. Raise on failure; the caller turns that into a
+        warning, not a failed write. The default raises FeatureUnsupported (a
+        protocol that sets `capabilities.led` must implement this), which the
+        caller reports as "unsupported".
+        """
+        raise FeatureUnsupported(f"{self.label} tags cannot flash an LED after a write")
 
     async def write_image(
         self,
@@ -471,6 +563,7 @@ class EslProtocol(ABC):
         *,
         pacing_s: float = 0.0,
         trace: SessionTrace | None = None,
+        led: LedFlash | None = None,
     ) -> WriteResult:
         """Encode and write an image in one step.
 
@@ -484,7 +577,7 @@ class EslProtocol(ABC):
         )
         try:
             return await self.write_prepared(
-                ble_device, preset, encode, pacing_s=pacing_s, trace=trace
+                ble_device, preset, encode, pacing_s=pacing_s, trace=trace, led=led
             )
         finally:
             encode.cancel()  # no-op once awaited; drops the result if connect failed

@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "Simulation",
           "description": "Génère l'image sans l'envoyer à l'appareil."
+        },
+        "led": {
+          "name": "Clignotement de la LED",
+          "description": "Fait clignoter la LED de l'étiquette une fois l'image écrite, dans la même connexion (PickSmart / Gicisky uniquement ; les autres étiquettes écrivent simplement). Champs : rgb_color, interval_ms, duration_s ; {} clignote en blanc toutes les 500 ms pendant 10 s. Un échec de la LED ne fait jamais échouer l'écriture, et une écriture ignorée (doublon, verrouillée) ne fait pas clignoter."
         }
       }
     },
@@ -42,6 +46,10 @@
           "name": "Simulation",
           "description": "Génère l'image sans l'envoyer à l'appareil."
         },
+        "led": {
+          "name": "Clignotement de la LED",
+          "description": "Fait clignoter la LED de l'étiquette une fois l'image écrite, dans la même connexion (PickSmart / Gicisky uniquement ; les autres étiquettes écrivent simplement). Champs : rgb_color, interval_ms, duration_s ; {} clignote en blanc toutes les 500 ms pendant 10 s. Un échec de la LED ne fait jamais échouer l'écriture, et une écriture ignorée (doublon, verrouillée) ne fait pas clignoter."
+        },
         "debounce_override_ms": {
           "name": "Remplacer l'anti-rebond",
           "description": "Remplace le délai anti-rebond configuré pour cet appel (0 = immédiat)."
@@ -64,6 +72,15 @@
           "name": "Durée",
           "description": "Durée du clignotement en secondes (1-3600). Par défaut : 10."
         }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "Couleur",
+        "interval_ms": "Intervalle (ms)",
+        "duration_s": "Durée (s)"
       }
     }
   },

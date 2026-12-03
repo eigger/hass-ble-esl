@@ -19,6 +19,10 @@
         "dry_run": {
           "name": "Simulação",
           "description": "Gera a imagem sem enviá-la ao dispositivo."
+        },
+        "led": {
+          "name": "Piscar do LED",
+          "description": "Faz o LED da etiqueta piscar depois de gravar a imagem, na mesma conexão (somente PickSmart / Gicisky; as demais só gravam). Campos: rgb_color, interval_ms, duration_s; {} pisca em branco a cada 500 ms por 10 s. Uma falha do LED nunca faz a gravação falhar, e uma gravação ignorada (duplicada, bloqueada) não pisca."
         }
       }
     },
@@ -42,6 +46,10 @@
           "name": "Simulação",
           "description": "Gera a imagem sem enviá-la ao dispositivo."
         },
+        "led": {
+          "name": "Piscar do LED",
+          "description": "Faz o LED da etiqueta piscar depois de gravar a imagem, na mesma conexão (somente PickSmart / Gicisky; as demais só gravam). Campos: rgb_color, interval_ms, duration_s; {} pisca em branco a cada 500 ms por 10 s. Uma falha do LED nunca faz a gravação falhar, e uma gravação ignorada (duplicada, bloqueada) não pisca."
+        },
         "debounce_override_ms": {
           "name": "Substituir debounce",
           "description": "Substitui o atraso de debounce configurado para esta chamada (0 = imediato)."
@@ -64,6 +72,15 @@
           "name": "Duração",
           "description": "Por quanto tempo o LED pisca, em segundos (1-3600). Padrão: 10."
         }
+      }
+    }
+  },
+  "selector": {
+    "led": {
+      "fields": {
+        "rgb_color": "Cor",
+        "interval_ms": "Intervalo (ms)",
+        "duration_s": "Duração (s)"
       }
     }
   },
