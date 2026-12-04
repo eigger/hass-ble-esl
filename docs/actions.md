@@ -248,7 +248,9 @@ Flashes a tag's LED, for example to find it. If you are writing an image anyway,
 | `interval_ms` | `500` | time between flashes, 100-65535 |
 | `duration_s` | `10` | how long it flashes, 1-3600 |
 
-Each colour channel is only on or off: a value of 128 or more is on, anything below is off. That gives seven colours plus white (red, green, blue, yellow, cyan, magenta, white); `[255, 128, 0]` flashes yellow, not orange. A colour that rounds to black (all channels below 128) is rejected. A new call replaces a flash that is still running.
+Each colour channel is only on or off: a value of 128 or more is on, anything below is off. That gives seven colours plus white (red, green, blue, yellow, cyan, magenta, white); `[255, 128, 0]` flashes yellow, not orange. A colour that rounds to black (all channels below 128) is rejected.
+
+The LED keeps flashing after the action returns (the Bluetooth link is already closed) until `duration_s` runs out. A new call replaces a flash that is still running, and the earlier one does not come back afterwards, so to stop a flash early call `flash_led` again with `duration_s: 1`. An image write also stops a running flash; that is why the `led` option of `write` flashes after the upload, not before.
 
 Supported: PickSmart (Gicisky) BWRY tags (2.9" and 4.2"), tested on a 2.9" BWRY. Other PickSmart models are not: a 2.1" BWR connects but never answers the LED command, and the vendor app has no LED command to check against. Like every action it takes a standard `target:`; tags without an LED are skipped, and the call fails only when no targeted tag has one (the error names them). With several targets they flash one connection at a time; a tag that fails, including one no Bluetooth adapter or proxy currently sees, does not stop the others, and the failures are reported together at the end.
 
