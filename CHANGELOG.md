@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **WOLINK 5.83" BWRY (`583`) showed garbage** because the image was turned 270°, which made rows 480 pixels wide while the panel scans 648-pixel rows from the top (like `420` and `750`). The preset now sends the image unrotated. Not yet confirmed on a tag (#394).
+
 ## 2.1.0
 
 ### Changed

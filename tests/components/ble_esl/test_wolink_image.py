@@ -112,6 +112,17 @@ def test_first_buffer_pixel(extra, first):
     assert sum(bin(byte).count("1") for byte in packed[: len(packed) // 2]) == 1
 
 
+def test_583_keeps_the_rows_648_pixels_wide():
+    """The 5.83" panel scans 648-pixel rows from the top, like 420 and 750."""
+    p = PRESETS["583"]
+    assert scan_order(solid(p, "white"), p).size == (648, 480)
+    image = Image.new("RGB", (p.width, p.height), "black")
+    # Left-to-right (no mirror_x) is assumed until a tag confirms it.
+    image.putpixel((0, 0), RGB[RED])
+    packed = encode_image(image, p)
+    assert packed[0] >> 6 == RED
+
+
 @pytest.mark.parametrize(
     ("key", "corner"),
     [("290-bwr", (0, 127)), ("370", (415, 239))],
