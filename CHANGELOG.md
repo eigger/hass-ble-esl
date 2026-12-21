@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **PickSmart (Gicisky) 2.1" BWRY** (`0x010E`, 250x128) is detected and has a preset, confirmed on tags by the reporter (#398).
+
 ### Fixed
 
 - **WOLINK 5.83" BWRY (`583`) showed garbage** because the image was turned 270°, which made rows 480 pixels wide while the panel scans 648-pixel rows from the top (like `420` and `750`). The preset now sends the image unrotated. Not yet confirmed on a tag (#394).

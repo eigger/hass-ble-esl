@@ -144,3 +144,20 @@ def test_picksmart_protocol_refine_preset():
     refined_adv_authority = protocol.refine_preset(preset_29, info_quirk)
     assert refined_adv_authority.key == "0x012B"
     assert refined_adv_authority.width == 800
+
+
+def test_picksmart_21_bwry_is_recognised():
+    """Hardware 0x410E, firmware 0x8101 is the 2.1" BWRY (#398)."""
+    from custom_components.ble_esl.esl_ble.picksmart import PickSmartProtocol
+
+    protocol = PickSmartProtocol()
+    info = protocol.parse_advertisement(
+        service_info(
+            "AA:BB:CC:DD:EE:FF",
+            manufacturer_data={MANUFACTURER_ID: bytes([0x0E, 0x1E, 0x81, 0x01, 0x41])},
+        )
+    )
+    assert info.model_key == "0x010E"
+    assert (info.hw_version, info.sw_version) == ("0x410E", "0x8101")
+    # A tag set up by hand as the 2.1" BWR moves to its own model.
+    assert protocol.refine_preset(PRESETS["0x010B"], info) is PRESETS["0x010E"]
