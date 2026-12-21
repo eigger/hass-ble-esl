@@ -54,6 +54,7 @@ PRESETS: dict[str, DevicePreset] = {
         ),
         _preset(0x000B, '2.1" EPD BWR', 212, 104, "BWR", rotation=270, mirror_x=True),
         _preset(0x010B, '2.1" EPD BWR', 250, 128, "BWR", rotation=270, mirror_x=True),
+        _preset(0x010E, '2.1" EPD BWRY', 250, 128, "BWRY", rotation=90),
         _preset(0x0028, '2.9" EPD BW', 296, 128, "BW", rotation=90),
         _preset(0x0033, '2.9" EPD BWR', 296, 128, "BWR", rotation=90),
         _preset(0x002E, '2.9" EPD BWRY', 296, 128, "BWRY", rotation=90),

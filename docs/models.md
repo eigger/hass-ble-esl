@@ -14,6 +14,7 @@ Sorted by panel size. Colors: **BW** black/white · **BWR** + red · **BWRY** + 
 | 2.1" | 250 × 132 | BW | Gicisky | PickSmart | TFT | ✅ verified |
 | 2.1" | 212 × 104 | BWR | Gicisky | PickSmart | EPD | ✅ verified |
 | 2.1" | 250 × 128 | BWR | Gicisky | PickSmart | EPD | ✅ verified |
+| 2.1" | 250 × 128 | BWRY | Gicisky | PickSmart | EPD | ✅ verified |
 | 2.13" | 250 × 122 | BWR | Hipoink | ETAG | `etag213` | ✅ protocol verified on hardware |
 | 2.13" | 250 × 122 | BWRY | Zhsunyco | WOLINK | — | ⚠️ untested |
 | 2.13" | 250 × 122 | BWR | Zhsunyco | easyTag | ETR0213-36B | ⚠️ untested |
@@ -56,7 +57,7 @@ Protocol notes:
 - **XTE** — tags sold under the Poshiji brand. PSJ-213, PSJ-266, PSJ-290 and PSJ-420 are verified on hardware by the device owner, and PSJ-750 by a user report; all five are picked automatically from the advertisement. Other sizes are offered as size-only presets picked by hand until their device numbers are reported. See [setup and protocol notes](xte.md).
 - **WOLINK** — Zhsunyco tags. BWRY presets send 2 bits per pixel. BWR presets send two 1bpp planes (black/white, then red). If a tag comes out upside down, please report it with the LED position. The 5.83" panel is listed as 5.8".
 - **easyTag** — tags sold under the Zhsunyco brand. Model code is printed on the tag.
-- **PickSmart** — Gicisky tags; 2.1" TFT is an LCD (not e-paper). The 3.7" panel is portrait (240 × 416).
+- **PickSmart** — Gicisky tags; 2.1" TFT is an LCD (not e-paper). The 3.7" panel is portrait (240 × 416). The 2.1" BWRY was verified by a user report.
 
 Have a tag that speaks another protocol? Each protocol is one self-contained package with an enforced contract — see [Adding a protocol](../custom_components/ble_esl/esl_ble/README.md).
 

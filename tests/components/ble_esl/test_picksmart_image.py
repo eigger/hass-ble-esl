@@ -94,6 +94,17 @@ def test_bwry_presets_use_2bpp():
     assert white == b"\x55" * (p.width * p.height // 4)
 
 
+def test_21_bwry_is_turned_without_a_mirror():
+    """0x010E scans unlike the 2.1" BWR (0x010B): 90 degrees and not mirrored (#398)."""
+    p = PRESETS["0x010E"]
+    image = Image.new("RGB", (p.width, p.height), "white")
+    image.putpixel((p.width - 1, 0), RED)  # top right is scanned first
+    payload = encode_image(image, p)
+    assert len(payload) == 250 * 128 // 4
+    assert payload[0] == 0b11010101
+    assert payload[1:] == b"\x55" * (len(payload) - 1)
+
+
 def test_unknown_encoding_is_rejected():
     with pytest.raises(ValueError, match="encoding"):
         _preset(0x1234, "x", 8, 8, "BWR", encoding="rle")
