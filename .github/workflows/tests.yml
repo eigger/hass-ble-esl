@@ -26,6 +26,8 @@ jobs:
       # Current HA is checked against the installed test plugin's exact pin.
       test-profile: ha
       pytest-args: tests/components/ble_esl/ -v --timeout 120
+      # These tests read docs/, README and examples/, so docs-only changes run them.
+      docs-pytest-args: tests/components/ble_esl/test_examples.py tests/components/ble_esl/test_payload_limits.py -v --timeout 120
   # Exact minimum Home Assistant declared in hacs.json (2026.8.0). Its
   # plugin/Python pair is separate from current and is not raised with it.
   minimum-ha:
@@ -39,6 +41,8 @@ jobs:
       expected-ha-version: '2026.8.0'
       test-profile: ha
       pytest-args: tests/components/ble_esl/ -v --timeout 120
+      # These tests read docs/, README and examples/, so docs-only changes run them.
+      docs-pytest-args: tests/components/ble_esl/test_examples.py tests/components/ble_esl/test_payload_limits.py -v --timeout 120
   # The visual editor's browser tests use their own runner and a demo server,
   # so they run beside the Python tests.
   editor:
