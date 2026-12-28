@@ -45,16 +45,56 @@ jobs:
       docs-pytest-args: tests/components/ble_esl/test_examples.py tests/components/ble_esl/test_payload_limits.py -v --timeout 120
   # The visual editor's browser tests use their own runner and a demo server,
   # so they run beside the Python tests.
+  # `editor` is a required check, so the job always reports and only its steps are
+  # skipped. It follows the decision of the shared workflow: when every `current`
+  # job skipped its full tests, no code changed here either.
   editor:
+    needs: [current]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+    - id: scope
+      name: Decide whether the editor tests are needed
+      shell: python
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CURRENT_RESULT: ${{ needs.current.result }}
+      run: |
+        import json, os, urllib.request
+
+        run = True
+        try:
+            url = "{}/repos/{}/actions/runs/{}/jobs?per_page=100".format(
+                os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"]
+            )
+            request = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]})
+            with urllib.request.urlopen(request, timeout=30) as response:
+                jobs = json.load(response)["jobs"]
+            tests = [
+                step["conclusion"]
+                for job in jobs
+                if job["name"].startswith("current / Python")
+                for step in job["steps"]
+                if step["name"] == "Run tests"
+            ]
+            run = os.environ["CURRENT_RESULT"] != "success" or not tests or set(tests) != {"skipped"}
+        except Exception as error:  # Anything unclear runs the tests.
+            print(f"Could not read the current jobs: {error}")
+        print(("Running" if run else "Skipping") + " the editor tests")
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            stream.write(f"run={str(run).lower()}\n")
+        if not run:
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+                stream.write("### Editor tests were not run\n\nThe current jobs skipped the full tests: no untested code change.\n")
+    - if: steps.scope.outputs.run != 'false'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         persist-credentials: false
     # The demo server renders with the integration's own code, which imports
     # the same Home Assistant components the Python tests need.
-    - uses: eigger/hass-repo-standards/actions/python-environment@v1.4.0 # validated environment implementation
+    - if: steps.scope.outputs.run != 'false'
+      uses: eigger/hass-repo-standards/actions/python-environment@v1.4.0 # validated environment implementation
       with:
         domain: ble_esl
         python-version: '3.14'
@@ -62,14 +102,17 @@ jobs:
         ha-components: 'bluetooth usb recorder diagnostics frontend panel_custom websocket_api'
         # Follow the same installed test plugin pin as the current HA tests.
         test-profile: ha
-    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+    - if: steps.scope.outputs.run != 'false'
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '22'
         cache: npm
-    - run: |
+    - if: steps.scope.outputs.run != 'false'
+      run: |
         npm ci
         npx playwright install --with-deps chromium
-    - name: Test visual editor
+    - if: steps.scope.outputs.run != 'false'
+      name: Test visual editor
       timeout-minutes: 5
       env:
         DESIGNER_PYTHON: python
