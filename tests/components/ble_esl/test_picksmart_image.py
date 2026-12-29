@@ -9,7 +9,11 @@ from PIL import Image
 import pytest
 
 from custom_components.ble_esl.esl_ble.picksmart.devices import PRESETS, _preset
-from custom_components.ble_esl.esl_ble.picksmart.image import encode_image, scan_order
+from custom_components.ble_esl.esl_ble.picksmart.image import (
+    encode_image,
+    interleave_columns,
+    scan_order,
+)
 from custom_components.ble_esl.esl_ble.picksmart.quicklz import decompress
 
 BLACK, WHITE, RED, YELLOW = (0, 0, 0), (255, 255, 255), (255, 0, 0), (255, 255, 0)
@@ -79,12 +83,28 @@ def test_small_picture_sits_top_left_on_white():
     assert scanned.getpixel((1, 1)) == BLACK and scanned.getpixel((3, 3)) == WHITE
 
 
-def test_resample_before_turning():
-    """The 2.1" TFT is scaled to 125x264, then turned 90 degrees."""
+def test_interleave_weaves_column_pairs():
+    """Each output column alternates between two adjacent source columns."""
+    image = Image.new("L", (4, 2))
+    image.putdata([0, 1, 2, 3, 4, 5, 6, 7])
+    woven = interleave_columns(image)
+    assert woven.size == (2, 4)
+    assert woven.tobytes() == bytes([0, 2, 1, 3, 4, 6, 5, 7])
+
+
+@pytest.mark.parametrize("x, y", [(0, 0), (1, 0), (100, 65), (101, 65), (249, 131)])
+def test_21_tft_keeps_every_pixel(x, y):
+    """The 2.1" TFT is a true 250x132: one black pixel clears exactly one bit (#403)."""
     p = PRESETS["0x00A0"]
-    assert p.extra["resample"] == (125, 264)
-    scanned = scan_order(Image.new("RGB", (p.width, p.height), "white"), p)
-    assert scanned.size == (264, 125)
+    image = Image.new("RGB", (p.width, p.height), "white")
+    image.putpixel((x, y), BLACK)
+    payload = encode_image(image, p)
+    assert len(payload) == 250 * 132 // 8
+    # Lines of 264 bits; the turn and the mirror reverse both lines and bits.
+    bit = (124 - x // 2) * 264 + 263 - (2 * y + x % 2)
+    expected = bytearray(b"\xff" * len(payload))
+    expected[bit // 8] ^= 0x80 >> bit % 8
+    assert payload == bytes(expected)
 
 
 def test_bwry_presets_use_2bpp():

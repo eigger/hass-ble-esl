@@ -19,7 +19,7 @@ def _preset(
     mirror_x: bool = False,
     mirror_y: bool = False,
     encoding: str | None = None,
-    resample: tuple[int, int] | None = None,
+    interleave: bool = False,
     black_plane: bool = False,
 ) -> DevicePreset:
     encoding = encoding or ("2bpp" if colors == "BWRY" else "planes")
@@ -31,8 +31,8 @@ def _preset(
         "mirror_y": mirror_y,
         "encoding": encoding,
     }
-    if resample:
-        extra["resample"] = resample
+    if interleave:
+        extra["interleave"] = True
     if black_plane:
         extra["black_plane"] = True
     key = f"0x{device_id:04X}"
@@ -49,9 +49,7 @@ def _preset(
 PRESETS: dict[str, DevicePreset] = {
     preset.key: preset
     for preset in (
-        _preset(
-            0x00A0, '2.1" TFT BW', 250, 132, "BW", rotation=90, mirror_x=True, resample=(125, 264)
-        ),
+        _preset(0x00A0, '2.1" TFT BW', 250, 132, "BW", rotation=90, mirror_x=True, interleave=True),
         _preset(0x000B, '2.1" EPD BWR', 212, 104, "BWR", rotation=270, mirror_x=True),
         _preset(0x010B, '2.1" EPD BWR', 250, 128, "BWR", rotation=270, mirror_x=True),
         _preset(0x010E, '2.1" EPD BWRY', 250, 128, "BWRY", rotation=90),

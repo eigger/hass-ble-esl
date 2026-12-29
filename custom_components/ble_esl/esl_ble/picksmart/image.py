@@ -41,11 +41,11 @@ def encode_image(image: Image.Image, preset: DevicePreset) -> bytes:
 
 
 def scan_order(image: Image.Image, preset: DevicePreset) -> Image.Image:
-    """The picture on a white preset-sized canvas, resampled, turned and mirrored into the scan.
+    """The picture on a white preset-sized canvas, interleaved, turned and mirrored into the scan.
 
-    `resample` is the (width, height) the canvas is scaled to first (the 2.1"
-    TFT takes half the columns at twice the rows). `rotation` is counter-
-    clockwise, as PIL's `Image.rotate`; the mirrors apply after it.
+    `interleave` weaves column pairs first (see `interleave_columns`).
+    `rotation` is counter-clockwise, as PIL's `Image.rotate`; the mirrors
+    apply after it.
     """
     canvas = Image.new("RGB", (preset.width, preset.height), "white")
     picture = image.convert("RGB")
@@ -53,8 +53,8 @@ def scan_order(image: Image.Image, preset: DevicePreset) -> Image.Image:
         picture = picture.crop((0, 0, preset.width, preset.height))
     canvas.paste(picture, (0, 0))
     extra = preset.extra
-    if size := extra.get("resample"):
-        canvas = canvas.resize(tuple(size), resample=Image.Resampling.BICUBIC)
+    if extra.get("interleave"):
+        canvas = interleave_columns(canvas)
     if rotation := extra.get("rotation", 0):
         canvas = canvas.rotate(rotation, expand=True)
     if extra.get("mirror_x"):
@@ -62,6 +62,20 @@ def scan_order(image: Image.Image, preset: DevicePreset) -> Image.Image:
     if extra.get("mirror_y"):
         canvas = ImageOps.flip(canvas)
     return canvas
+
+
+def interleave_columns(image: Image.Image) -> Image.Image:
+    """Half the columns at twice the rows, every pixel kept.
+
+    The 2.1" TFT drives two adjacent columns from one memory line, bit by bit:
+    column c, row r holds the pixel (2c + r % 2, r // 2).
+    """
+    woven = Image.new(image.mode, (image.width // 2, image.height * 2))
+    source, target = image.load(), woven.load()
+    for row in range(woven.height):
+        for column in range(woven.width):
+            target[column, row] = source[2 * column + row % 2, row // 2]
+    return woven
 
 
 class ColorMasks:
