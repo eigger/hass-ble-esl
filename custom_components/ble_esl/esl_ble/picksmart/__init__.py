@@ -18,7 +18,7 @@ from ..base import (
 )
 from . import writer
 from .const import MANUFACTURER_ID
-from .devices import PRESETS, preset_for_device
+from .devices import PRESETS, preset_for_device, same_scan
 from .parser import PickSmartBluetoothDeviceData, is_picksmart_advertisement
 from .wire import parse_advertisement
 
@@ -88,10 +88,23 @@ class PickSmartProtocol(EslProtocol):
             )
 
     def refine_preset(self, preset: DevicePreset, info: AdvertisementInfo | None) -> DevicePreset:
-        """The advertised model and firmware are authoritative."""
+        """The advertised model and firmware are authoritative.
+
+        Except over a streaming preset chosen by hand (the fw 0x81 2.1" BWR,
+        0x410B): a tag advertising hardware 0x410E / firmware 0x8101 is also
+        detected as the 2.1" BWRY (0x010E), which draws the same picture but
+        without the SIZE mode and streaming that tag needs. So a hand-picked
+        streaming preset stays as long as the detected one scans the same.
+        """
         if info is None or not info.raw:
             return preset
-        return preset_for_device(info.raw["device_id"], info.raw["firmware"]) or preset
+        refined = (
+            preset_for_device(info.raw["device_id"], info.raw["firmware"], info.raw.get("hardware"))
+            or preset
+        )
+        if preset.extra.get("stream") and same_scan(preset, refined):
+            return preset
+        return refined
 
     def parse_advertisement(
         self, service_info: BluetoothServiceInfoBleak
@@ -100,7 +113,8 @@ class PickSmartProtocol(EslProtocol):
         advertisement = parse_advertisement(service_info.manufacturer_data.get(MANUFACTURER_ID))
         if advertisement is None:
             return None
-        model_key = advertisement.model_key
+        hardware_key = f"0x{advertisement.hardware:04X}"
+        model_key = hardware_key if hardware_key in PRESETS else advertisement.model_key
         return AdvertisementInfo(
             battery_mv=advertisement.battery_mv,
             model_key=model_key if model_key in PRESETS else None,

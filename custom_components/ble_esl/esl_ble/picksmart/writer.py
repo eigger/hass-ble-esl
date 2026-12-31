@@ -19,6 +19,7 @@ from blesession import (
 from ..base import STAGE_HANDSHAKE, STAGE_TRANSFER, DevicePreset, WriteResult
 from .const import (
     MAX_SAME_PART_REQUESTS,
+    MAX_STREAM_RESTARTS,
     NOTIFY_SETTLE_S,
     PART_SIZE,
     REPLY_TIMEOUT_S,
@@ -26,6 +27,7 @@ from .const import (
     SERVICE_UUID_PREFIX,
     START_PROBE_ATTEMPTS,
     START_PROBE_TIMEOUT_S,
+    STREAM_GAP_S,
 )
 from .image import encode_image
 from .wire import (
@@ -100,7 +102,11 @@ async def write_session(
     command_uuid, image_uuid = find_characteristics(client)
     session = PickSmartSession(client, command_uuid, image_uuid, address, pacing_s=pacing_s)
     quicklz = preset.extra.get("encoding") == "quicklz"
-    return await session.send(await prepared, quicklz=quicklz, trace=trace)
+    mode = int(preset.extra.get("size_mode", 0))
+    stream = bool(preset.extra.get("stream", False))
+    return await session.send(
+        await prepared, quicklz=quicklz, mode=mode, stream=stream, trace=trace
+    )
 
 
 class PickSmartSession:
@@ -126,6 +132,8 @@ class PickSmartSession:
         payload: bytes,
         *,
         quicklz: bool,
+        mode: int = 0,
+        stream: bool = False,
         pacing_s: float | None = None,
         trace: SessionTrace | None = None,
     ) -> WriteResult:
@@ -136,9 +144,12 @@ class PickSmartSession:
         trace.note(settle_s=NOTIFY_SETTLE_S, bytes=len(payload))
         async with Notifications(self.client, self.command_uuid, settle=NOTIFY_SETTLE_S) as replies:
             with trace.timed(STAGE_HANDSHAKE):
-                part = await self._open(replies, len(payload), quicklz, trace)
+                part = await self._open(replies, len(payload), quicklz, trace, mode=mode)
             trace.note(parts=part_count(len(payload)))
-            await self._send_parts(replies, payload, part, trace, pacing=pacing)
+            if stream:
+                await self._stream_parts(replies, payload, part, trace, pacing=pacing)
+            else:
+                await self._send_parts(replies, payload, part, trace, pacing=pacing)
         return WriteResult(success=True)
 
     async def flash_led(
@@ -218,7 +229,13 @@ class PickSmartSession:
         raise AssertionError("START_PROBE_ATTEMPTS is at least 1")  # pragma: no cover
 
     async def _open(
-        self, replies: Notifications, size: int, quicklz: bool, trace: SessionTrace
+        self,
+        replies: Notifications,
+        size: int,
+        quicklz: bool,
+        trace: SessionTrace,
+        *,
+        mode: int = 0,
     ) -> int:
         """START (probed), SIZE, IMAGE; returns the first part the tag asks for."""
         reply = await self._probe(replies, start_command(), "START", "START", trace, "start_probes")
@@ -226,7 +243,7 @@ class PickSmartSession:
             raise PickSmartError(f"Unexpected start response: {reply.hex()}")
 
         reply = await self._ask(
-            replies, self.command_uuid, size_command(size, quicklz=quicklz), "SIZE"
+            replies, self.command_uuid, size_command(size, quicklz=quicklz, mode=mode), "SIZE"
         )
         if not is_size_reply(reply):
             raise PickSmartError(f"Unexpected size response: {reply.hex()}")
@@ -236,6 +253,80 @@ class PickSmartSession:
         if part is None:
             raise PickSmartError(f"Unexpected image start response: {reply.hex()}")
         return part
+
+    async def _stream_parts(
+        self,
+        replies: Notifications,
+        payload: bytes,
+        part: int,
+        trace: SessionTrace,
+        *,
+        pacing: float = 0.0,
+    ) -> None:
+        """BleTag's mode for firmware with bit 0x80: after the first request, write
+        every part back to back, then wait for the tag's 05 08.
+
+        A part request that arrives instead restarts the stream at that part.
+        """
+        size = len(payload)
+        total = part_count(size)
+        image_char = self.client.services.get_characteristic(self.image_uuid)
+        # Like Android: a characteristic that allows write-without-response gets it.
+        props = image_char.properties if image_char is not None else []
+        with_response = "write" in props and "write-without-response" not in props
+        gap = max(pacing, STREAM_GAP_S)
+        sends = restarts = 0
+        requested: list[int] = []
+
+        def accept(frame: bytes) -> bool:
+            _LOGGER.debug("%s: stream reply %s", self.address, frame.hex())
+            if is_done_reply(frame):
+                return True
+            asked = requested_part(frame)
+            if asked is not None:
+                requested.append(asked)
+            return False
+
+        try:
+            with trace.timed(STAGE_TRANSFER):
+                while True:
+                    replies.clear()
+                    requested.clear()
+                    for current in range(part, total):
+                        await self.client.write_gatt_char(
+                            self.image_uuid,
+                            data_packet(current, payload),
+                            response=with_response,
+                        )
+                        sends += 1
+                        if gap:
+                            await asyncio.sleep(gap)
+                    try:
+                        await replies.wait_for(accept, REPLY_TIMEOUT_S, step="stream done")
+                        return
+                    except NotificationTimeout:
+                        # Restart at the lowest part the tag asked for after the stream began.
+                        retry = [p for p in requested if p < total]
+                        if not retry or restarts >= MAX_STREAM_RESTARTS:
+                            raise
+                        restarts += 1
+                        part = min(retry)
+                        _LOGGER.debug(
+                            "%s: stream restart at part %d/%d (%d/%d)",
+                            self.address,
+                            part,
+                            total,
+                            restarts,
+                            MAX_STREAM_RESTARTS,
+                        )
+        finally:
+            trace.note(
+                stream=True,
+                stream_with_response=with_response,
+                sends=sends,
+                stream_restarts=restarts,
+                stream_requests=list(requested),
+            )
 
     async def _send_parts(
         self,

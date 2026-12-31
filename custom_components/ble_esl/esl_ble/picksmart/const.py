@@ -29,6 +29,11 @@ PART_SIZE = 240
 
 REPLY_TIMEOUT_S = 10.0
 
+# Streaming (BleTag with firmware bit 0x80): gap between two parts, and how many
+# times the stream may restart at a part the tag asks for again.
+STREAM_GAP_S = 0.02
+MAX_STREAM_RESTARTS = 3
+
 # A tag may drop the first START after the notification subscription, and a
 # dropped START is never answered. So wait briefly, then probe: resend START
 # on a short timeout until one is answered. Answers came in 0.05-0.19 s.

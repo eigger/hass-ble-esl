@@ -54,11 +54,16 @@ def start_command() -> bytes:
     return bytes((CMD_START,))
 
 
-def size_command(size: int, *, quicklz: bool) -> bytes:
-    """Payload size (u32 little endian); a QuickLZ payload is flagged in a sixth byte."""
+def size_command(size: int, *, quicklz: bool, mode: int = 0) -> bytes:
+    """Payload size (u32 little endian); a QuickLZ payload is flagged in a sixth byte.
+
+    Otherwise `mode` is the sixth byte of the eight. BleTag sends 0x01 there when
+    bit 0x80 of the firmware's high byte is set (0x04/0x05, 0x08/0x09 for other
+    refresh types).
+    """
     if quicklz:
         return struct.pack("<BIB", CMD_SIZE, size, 0x01)
-    return struct.pack("<BI3x", CMD_SIZE, size)
+    return struct.pack("<BIB2x", CMD_SIZE, size, mode)
 
 
 def image_command() -> bytes:

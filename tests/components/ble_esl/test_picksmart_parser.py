@@ -161,3 +161,39 @@ def test_picksmart_21_bwry_is_recognised():
     assert (info.hw_version, info.sw_version) == ("0x410E", "0x8101")
     # A tag set up by hand as the 2.1" BWR moves to its own model.
     assert protocol.refine_preset(PRESETS["0x010B"], info) is PRESETS["0x010E"]
+
+
+def test_picksmart_21_fw81_streaming_preset_kept_when_chosen_by_hand():
+    """A 2.1" set up by hand as 0x410B keeps it over the detected 0x010E.
+
+    Both scan the same, but only 0x410B sends the SIZE mode byte and streams,
+    which a 2.1" BWR advertising hardware 0x410E / firmware 0x8101 needs.
+    """
+    from custom_components.ble_esl.esl_ble.picksmart import PickSmartProtocol
+
+    protocol = PickSmartProtocol()
+    info = protocol.parse_advertisement(
+        service_info(
+            "AA:BB:CC:DD:EE:FF",
+            manufacturer_data={MANUFACTURER_ID: bytes([0x0E, 0x1E, 0x81, 0x01, 0x41])},
+        )
+    )
+    chosen = PRESETS["0x410B"]
+    assert chosen.extra["stream"] is True
+    assert chosen.extra["size_mode"] == 0x01
+    assert protocol.refine_preset(chosen, info) is chosen
+    # Detection is unchanged for every other starting point (#398).
+    assert protocol.refine_preset(PRESETS["0x010B"], info) is PRESETS["0x010E"]
+
+
+def test_picksmart_streaming_preset_yields_to_a_different_scan():
+    """A hand-picked streaming preset does not survive a tag that scans differently."""
+    from custom_components.ble_esl.esl_ble.base import AdvertisementInfo
+    from custom_components.ble_esl.esl_ble.picksmart import PickSmartProtocol
+    from custom_components.ble_esl.esl_ble.picksmart.devices import same_scan
+
+    protocol = PickSmartProtocol()
+    info = AdvertisementInfo(raw={"device_id": 0x0033, "firmware": 0x0001})
+    assert not same_scan(PRESETS["0x410B"], PRESETS["0x0033"])
+    assert protocol.refine_preset(PRESETS["0x410B"], info) is PRESETS["0x0033"]
+    assert same_scan(PRESETS["0x410B"], PRESETS["0x010E"])
