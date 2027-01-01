@@ -15,7 +15,7 @@ from ..base import (
     WriteRefused,
     WriteResult,
 )
-from . import writer
+from . import const, writer
 from .const import MANUFACTURER_ID, UNSUPPORTED_PACKING_DEVICE_NUMBERS
 from .devices import PRESETS, preset_for_advertisement
 from .image import PALETTES
@@ -42,6 +42,10 @@ class XteProtocol(EslProtocol):
     )
     PRESETS = PRESETS
     parser_cls = XteBluetoothDeviceData
+    required_gatt = (
+        (const.SERVICE_UUID, const.WRITE_UUID),
+        (const.SERVICE_UUID, const.NOTIFY_UUID),
+    )
     prepare_image = staticmethod(writer.prepare)
     write_session = staticmethod(writer.write_session)
 

@@ -218,3 +218,37 @@ def test_attempt_after_a_failure_is_slow_until_one_succeeds(monkeypatch):
     assert attempt(FakeClient(mtu_payload=514)) == (SLOW_CHUNK, SLOW_CHUNK)
     # Back to full-size writes once the tag took an image.
     assert attempt(FakeClient(mtu_payload=514)) == (244, 244)
+
+
+@pytest.mark.parametrize("missing", ["service", "write_char", "notify_char", None])
+async def test_psj420_recovers_before_sending_image(monkeypatch, missing):
+    from unittest.mock import AsyncMock
+
+    from blesession import session as session_mod
+    from blesession.testing import FakeDevice
+
+    from custom_components.ble_esl.esl_ble.xte import XteProtocol
+
+    stale, ready = FakeClient(), FakeClient()
+    stale.disconnect = AsyncMock()
+    ready.disconnect = AsyncMock()
+    if missing:
+        setattr(stale, missing, None)
+    connect = AsyncMock(side_effect=[stale, ready] if missing else [ready])
+    monkeypatch.setattr(session_mod, "establish_connection", connect)
+    monkeypatch.setattr(writer, "NOTIFY_SETTLE_S", 0)
+    obj = image_object(b"\x55" * 30000, 400, 300)
+
+    async def prepared():
+        return obj
+
+    trace = SessionTrace()
+    result = await XteProtocol().write_prepared(FakeDevice(), PSJ_420, prepared(), trace=trace)
+    assert result.success and trace.failed_stage is None
+    assert connect.await_count == (2 if missing else 1)
+    assert stale.disconnect.await_count == int(bool(missing))
+    assert not stale.writes
+    ready.disconnect.assert_awaited_once()
+    assert ready.writes[0] == command(b"\x01" + len(obj).to_bytes(4, "big"))
+    assert b"".join(ready.writes[1:-1]) == b"".join(blocks(obj))
+    assert ready.writes[-1] == command(b"\x04\x00")

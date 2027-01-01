@@ -116,14 +116,14 @@ def _fake_session(monkeypatch, sessions):
     import contextlib
 
     @contextlib.asynccontextmanager
-    async def fake_session(ble_device, **kwargs):
+    async def fake_session(ble_device, validate, **kwargs):
         sessions.append("open")
         try:
             yield "CLIENT"
         finally:
             sessions.append("close")
 
-    monkeypatch.setattr("custom_components.ble_esl.esl_ble.base.ble_session", fake_session)
+    monkeypatch.setattr("custom_components.ble_esl.esl_ble.base.validated_session", fake_session)
 
 
 def _write(protocol, led):
@@ -263,7 +263,7 @@ def test_picksmart_flash_led_refuses_a_model_without_an_led(monkeypatch):
     def no_connect(*args, **kwargs):
         raise AssertionError("must not connect")
 
-    monkeypatch.setattr("custom_components.ble_esl.esl_ble.picksmart.ble_session", no_connect)
+    monkeypatch.setattr("custom_components.ble_esl.esl_ble.picksmart.validated_session", no_connect)
     protocol = esl_ble.get("picksmart")
     preset = protocol.preset_for("0x010B")
     with pytest.raises(FeatureUnsupported, match=r'2\.1" EPD BWR tags have no LED') as info:
@@ -525,3 +525,70 @@ def test_write_prepared_without_a_trace_makes_its_own(monkeypatch):
         assert (await Protocol().write_prepared(FakeDevice(), PRESET, _prepared())).success
 
     asyncio.run(_test())
+
+
+@pytest.mark.parametrize(
+    "name,missing",
+    [
+        ("xte", "service"),
+        ("xte", "write"),
+        ("xte", "notify"),
+        ("etag", "firmware"),
+        ("wolink", "status"),
+        ("easytag", "write"),
+        ("picksmart", "image"),
+        ("picksmart", "led"),
+    ],
+)
+async def test_missing_gatt_refreshes_before_protocol_io(monkeypatch, name, missing):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from custom_components.ble_esl.esl_ble import easytag, etag, picksmart, wolink, xte
+
+    protocol = esl_ble.get(name)
+    first, fresh = FakeClient(), FakeClient()
+    if name == "picksmart":
+        command = SimpleNamespace(uuid="0000fef1")
+        image = SimpleNamespace(uuid="0000fef2")
+        first.services = [SimpleNamespace(uuid="0000fef0", characteristics=[command])]
+        fresh.services = [SimpleNamespace(uuid="0000fef0", characteristics=[command, image])]
+    else:
+        absent = {
+            ("xte", "write"): xte.const.WRITE_UUID,
+            ("xte", "notify"): xte.const.NOTIFY_UUID,
+            ("easytag", "write"): easytag.const.WRITE_UUID,
+            ("wolink", "status"): wolink.const.STATUS_CHAR,
+        }.get((name, missing))
+        for service, char in protocol.required_gatt:
+            fresh.add_characteristic(service, char)
+            if missing != "service" and char != absent:
+                first.add_characteristic(service, char)
+        if name == "etag":
+            first.services.get_characteristic = lambda uuid: None
+            fresh.services.get_characteristic = lambda uuid: (
+                uuid == etag.const.FIRMWARE_UUID or None
+            )
+
+    connect = AsyncMock(side_effect=[first, fresh])
+    monkeypatch.setattr(session_mod, "establish_connection", connect)
+    trace = protocol.new_trace()
+    send = AsyncMock(return_value=WriteResult(success=True))
+    if missing == "led":
+        monkeypatch.setattr(picksmart.writer, "flash_led", send)
+        preset = next(p for p in protocol.PRESETS.values() if protocol.has_led(p))
+        await protocol.flash_led(
+            FakeDevice(), preset, rgb=(255, 0, 0), interval_ms=500, duration_s=5, trace=trace
+        )
+    else:
+        monkeypatch.setattr(protocol, "write_session", send)
+        preset = next(iter(protocol.PRESETS.values()))
+        prepared = asyncio.get_running_loop().create_future()
+        prepared.set_result(b"image")
+        await protocol.write_prepared(FakeDevice(), preset, prepared, trace=trace)
+    assert connect.await_count == 2
+    assert connect.await_args.kwargs["use_services_cache"] is False
+    assert first.disconnects == fresh.disconnects == 1
+    send.assert_awaited_once()
+    assert send.await_args.args[0] is fresh
+    assert trace.failed_stage is None and trace.facts["gatt_cache_recovered"]

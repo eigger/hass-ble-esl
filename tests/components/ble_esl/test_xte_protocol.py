@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 from blesession import ConnectFailed, SessionTrace, session as session_mod
+from blesession.testing import FakeClient
 from PIL import Image
 import pytest
 
@@ -245,7 +246,9 @@ def test_unimplemented_pixel_layout_is_refused_before_connecting(monkeypatch, nu
 @pytest.mark.parametrize("error", [None, ValueError("bad response"), TimeoutError()])
 def test_session_result_and_disconnect(monkeypatch, error):
     monkeypatch.setattr(writer, "_slow_next", set())
-    client = SimpleNamespace(is_connected=True, disconnect=AsyncMock())
+    client = FakeClient()
+    for service, char in esl_ble.get("xte").required_gatt:
+        client.add_characteristic(service, char)
     monkeypatch.setattr(session_mod, "establish_connection", AsyncMock(return_value=client))
     session = SimpleNamespace(send=AsyncMock(side_effect=error))
     factory = MagicMock(return_value=session)
@@ -272,7 +275,7 @@ def test_session_result_and_disconnect(monkeypatch, error):
     prepare.assert_called_once_with(PSJ_420, image, advertisement().address)
     factory.assert_called_once_with(client, advertisement().address, pacing_s=0.05, slow=False)
     session.send.assert_awaited_once_with(encoded, trace=trace)
-    client.disconnect.assert_awaited_once()
+    assert client.disconnects == 1
 
 
 def test_connection_failure_raises_connect_failed(monkeypatch):

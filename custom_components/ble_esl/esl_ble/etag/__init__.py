@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from blesession import GattMissing
+
 from ..base import AdvertisementInfo, Capabilities, EslProtocol
-from . import writer
+from . import const, writer
 from .devices import PRESETS, preset_for_advertisement
 from .parser import EtagParser, battery_percentage, is_etag_advertisement
 
 if TYPE_CHECKING:
+    from bleak import BleakClient
     from home_assistant_bluetooth import BluetoothServiceInfoBleak
 
 
@@ -27,8 +30,14 @@ class EtagProtocol(EslProtocol):
     )
     PRESETS = PRESETS
     parser_cls = EtagParser
+    required_gatt = ((const.SERVICE_UUID, const.CHARACTERISTIC_UUID),)
     prepare_image = staticmethod(writer.prepare)
     write_session = staticmethod(writer.write_session)
+
+    def validate_gatt(self, client: BleakClient) -> None:
+        super().validate_gatt(client)
+        if client.services.get_characteristic(const.FIRMWARE_UUID) is None:
+            raise GattMissing(f"ETAG characteristic {const.FIRMWARE_UUID} is missing")
 
     def parse_advertisement(
         self, service_info: BluetoothServiceInfoBleak

@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- All protocols reconnect once without the Bleak services cache if a required GATT service or characteristic is missing before a write or LED command (#406).
+
 - **PickSmart (Gicisky) 2.1" TFT (`0x00A0`) showed ragged text** because the image was scaled to half its columns before sending. The panel has all 250x132 pixels, with two adjacent columns interleaved in each memory line, so every pixel is now sent as drawn. Mapping confirmed on a tag by the reporter (#403). With **Prevent Duplicate Send** on, an unchanged image is still skipped after the update; send it once with `ble_esl.write` to refresh the tag.
 
 - **WOLINK 5.83" BWRY (`583`) showed garbage** because the image was turned 270°, which made rows 480 pixels wide while the panel scans 648-pixel rows from the top (like `420` and `750`). The preset now sends the image unrotated. Not yet confirmed on a tag (#394).

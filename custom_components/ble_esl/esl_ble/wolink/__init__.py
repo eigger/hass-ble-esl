@@ -6,7 +6,7 @@ import dataclasses
 from typing import TYPE_CHECKING
 
 from ..base import AdvertisementInfo, Capabilities, DevicePreset, EslProtocol
-from . import writer
+from . import const, writer
 from .const import MANUFACTURER_ID
 from .devices import PRESETS, preset_for_advertisement
 from .parser import WolinkBluetoothDeviceData, is_wolink_advertisement
@@ -30,6 +30,11 @@ class WolinkProtocol(EslProtocol):
     )
     PRESETS = PRESETS
     parser_cls = WolinkBluetoothDeviceData
+    required_gatt = (
+        (const.SERVICE_UUID, const.AUTH_CHAR),
+        (const.SERVICE_UUID, const.STATUS_CHAR),
+        (const.SERVICE_UUID, const.DATA_CHAR),
+    )
     prepare_image = staticmethod(writer.prepare)
     write_session = staticmethod(writer.write_session)
 

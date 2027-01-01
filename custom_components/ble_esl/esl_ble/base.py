@@ -11,7 +11,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from bleak import BleakClient
-from blesession import DeviceError, SessionTrace, ble_session, stages
+from blesession import DeviceError, SessionTrace, characteristic_or_raise, stages, validated_session
 from bluetooth_sensor_state_data import BluetoothData
 from sensor_state_data import BinarySensorDeviceClass, SensorLibrary
 
@@ -48,7 +48,7 @@ to 2 min to refresh — about 5 min in all.
 
 # The stages a write goes through, as the writers time them on the
 # SessionTrace. `connect`, `session` and `disconnect` come from
-# blesession.ble_session(); the rest are the protocol's own. Every protocol
+# blesession.validated_session(); the rest are the protocol's own. Every protocol
 # has the same shape — a handshake before the data, the data transfer, and
 # a wait for the tag to confirm — so tuning advice carries over between
 # them:
@@ -333,6 +333,13 @@ class EslProtocol(ABC):
     derived from the class attributes and should not be overridden.
     """
 
+    required_gatt: tuple[tuple[str, str], ...] = ()
+
+    def validate_gatt(self, client: BleakClient) -> None:
+        """Check presence before any protocol traffic, including unlock commands."""
+        for service, characteristic in self.required_gatt:
+            characteristic_or_raise(client, service, characteristic, label=self.label)
+
     id: str
     label: str
     name: str
@@ -490,7 +497,9 @@ class EslProtocol(ABC):
         never fails the write.
         """
         trace = trace if trace is not None else self.new_trace()
-        async with ble_session(ble_device, trace=trace, max_attempts=CONNECT_ATTEMPTS) as client:
+        async with validated_session(
+            ble_device, self.validate_gatt, trace=trace, max_attempts=CONNECT_ATTEMPTS
+        ) as client:
             result = await self.write_session(
                 client,
                 ble_device.address,
@@ -613,7 +622,7 @@ class EslProtocol(ABC):
 
         `rgb` has each channel already on (255) or off (0), see led_channels();
         the flash repeats every `interval_ms` for `duration_s`. Connect with
-        ble_session() like write_prepared() and raise on any failure. The
+        validated_session() like write_prepared() and raise on any failure. The
         default raises FeatureUnsupported.
         """
         raise FeatureUnsupported(f"{self.label} tags cannot flash an LED")

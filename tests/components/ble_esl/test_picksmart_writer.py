@@ -771,11 +771,13 @@ def test_picksmart_protocol_flash_led_connects_and_sends(monkeypatch):
         opened = []
 
         @contextlib.asynccontextmanager
-        async def fake_session(ble_device, **kwargs):
+        async def fake_session(ble_device, validate, **kwargs):
             opened.append((ble_device, kwargs))
             yield client
 
-        monkeypatch.setattr("custom_components.ble_esl.esl_ble.picksmart.ble_session", fake_session)
+        monkeypatch.setattr(
+            "custom_components.ble_esl.esl_ble.picksmart.validated_session", fake_session
+        )
         device = MagicMock(address=MAC)
         protocol = PickSmartProtocol()
         await protocol.flash_led(

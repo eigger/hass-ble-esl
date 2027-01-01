@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..base import AdvertisementInfo, Capabilities, DevicePreset, EslProtocol
-from . import writer
+from . import const, writer
 from .devices import PRESETS, preset_for_advertisement
 from .parser import EasyTagBluetoothDeviceData, is_easytag_advertisement
 
@@ -27,6 +27,10 @@ class EasyTagProtocol(EslProtocol):
     )
     PRESETS = PRESETS
     parser_cls = EasyTagBluetoothDeviceData
+    required_gatt = (
+        (const.SERVICE_UUID, const.WRITE_UUID),
+        (const.SERVICE_UUID, const.NOTIFY_UUID),
+    )
     prepare_image = staticmethod(writer.prepare)
     write_session = staticmethod(writer.write_session)
 
