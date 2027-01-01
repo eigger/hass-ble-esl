@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
-from blesession import SessionTrace, ble_session
+from blesession import SessionTrace, validated_session
 
 from ..base import (
     CONNECT_ATTEMPTS,
@@ -46,6 +46,9 @@ class PickSmartProtocol(EslProtocol):
     prepare_image = staticmethod(writer.prepare)
     write_session = staticmethod(writer.write_session)
 
+    def validate_gatt(self, client: BleakClient) -> None:
+        writer.find_characteristics(client)
+
     def has_led(self, preset: DevicePreset) -> bool:
         """Only the BWRY models: the LED command (0x22) was found on a 2.9" BWRY.
 
@@ -82,7 +85,9 @@ class PickSmartProtocol(EslProtocol):
         if not self.has_led(preset):
             raise FeatureUnsupported(f"{self.label} {preset.display_name} tags have no LED")
         trace = trace if trace is not None else self.new_trace()
-        async with ble_session(ble_device, trace=trace, max_attempts=CONNECT_ATTEMPTS) as client:
+        async with validated_session(
+            ble_device, self.validate_gatt, trace=trace, max_attempts=CONNECT_ATTEMPTS
+        ) as client:
             await writer.flash_led(
                 client, ble_device.address, rgb, interval_ms, duration_s, trace=trace
             )

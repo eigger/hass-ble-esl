@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from blesession import (
     DeviceError,
-    GattMismatch,
+    GattMissing,
     Notifications,
     NotificationTimeout,
     SessionTrace,
@@ -67,7 +67,7 @@ def find_characteristics(client: BleakClient) -> tuple[str, str]:
     ]
     if len(uuids) < 2:
         # Before any protocol stage: reported as a `session` failure.
-        raise GattMismatch(f"PICKSMART insufficient characteristics: {uuids}")
+        raise GattMissing(f"PICKSMART insufficient characteristics: {uuids}")
     command_uuid, image_uuid = sorted(uuids, key=lambda uuid: int(uuid[4:8], 16))[:2]
     return command_uuid, image_uuid
 
